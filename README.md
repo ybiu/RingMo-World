@@ -28,13 +28,18 @@ Remote-sensing imagery
         │
         ├─ WR-Model  (external/ijepa/)
         │    JEPA-based predictive objective, ViT-L encoder
+        │    Spatiotemporally decoupled self-attention (spatial MHA → temporal MHA → MLP)
+        │    Hypergraph correlation module on top of the encoder output
         │    Tasks: ERA video classification, time-series segmentation,
         │           video understanding, scene graph generation
         │
-        └─ WG-Model  (scripts/inference/)
+        └─ WG-Model  (scripts/inference/, ringmoworld_wg/)
              CogVideoX-Fun-V1.1-2b-InP + 3 LoRA experts (SOSB / DOSB / DODB)
              Expert routing: optical-flow motion index, τ = 0.7
              (scripts/inference/motion_router.py)
+             Object–background decoupled generation: frame decomposition,
+             flow-based background warping, target generation, motion state
+             transition (ringmoworld_wg/)
              Tasks: RS video prediction, urban expansion prediction,
                     frame interpolation, urban expansion interpolation
 ```
@@ -78,9 +83,13 @@ configs/                     Runtime configuration templates
   segments_example.json      Custom anchor-pair example for run_months.py
 docs/                        Dataset documentation, pipeline notes, file manifests
 external/ijepa/              WR-Model: JEPA-based representation training
+                             (decoupled attention + hypergraph correlation module)
 external/cogvideox_fun_training/
                              WG-Model LoRA training overlay (I-JEPA conditioning +
                              3-expert LoRA + launchers) for a pinned CogVideoX-Fun checkout
+ringmoworld_wg/              WG-Model object–background decoupled generation:
+                             frame decomposition, flow warping, motion state,
+                             motion index, regime router, LoRA experts
 scripts/
   preprocess/
     step1_downsample.py      Downsample and tile raw optical imagery

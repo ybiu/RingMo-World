@@ -95,6 +95,12 @@ def main(args, resume_preempt=False):
     copy_data = args['meta']['copy_data']
     pred_depth = args['meta']['pred_depth']
     pred_emb_dim = args['meta']['pred_emb_dim']
+    decoupled = args['meta'].get('decoupled', False)
+    num_frames = args['meta'].get('num_frames', 1)
+    hypergraph = args['meta'].get('hypergraph', False)
+    hypergraph_k = args['meta'].get('hypergraph_k', 8)
+    hypergraph_chunk_size = args['meta'].get('hypergraph_chunk_size', 4096)
+    stage = args['meta'].get('stage', None)
     # if not torch.cuda.is_available():
     #     device = torch.device('cpu')
     # else:
@@ -193,7 +199,15 @@ def main(args, resume_preempt=False):
         crop_size=crop_size,
         pred_depth=pred_depth,
         pred_emb_dim=pred_emb_dim,
-        model_name=model_name)
+        model_name=model_name,
+        decoupled=decoupled,
+        num_frames=num_frames,
+        hypergraph=hypergraph,
+        hypergraph_k=hypergraph_k,
+        hypergraph_chunk_size=hypergraph_chunk_size)
+    if stage is not None and decoupled:
+        encoder.set_stage(stage)
+        logger.info(f'WR-Model stage {stage} selected')
     target_encoder = copy.deepcopy(encoder)
 
     # -- make data transforms
@@ -315,6 +329,10 @@ def main(args, resume_preempt=False):
                 return (imgs, masks_1, masks_2)
 
             imgs, masks_enc, masks_pred = load_imgs()
+            # -- a clip folds its T frames into the batch axis, so the masks
+            #    applied outside the encoder are expanded over T as well
+            if num_frames > 1 and imgs.dim() == 5:
+                masks_pred = [m.repeat_interleave(num_frames, dim=0) for m in masks_pred]
             maskA_meter.update(len(masks_enc[0][0]))
             maskB_meter.update(len(masks_pred[0][0]))
 
@@ -326,7 +344,7 @@ def main(args, resume_preempt=False):
 
                 def forward_target():
                     with torch.no_grad():
-                        h = target_encoder(imgs)
+                        h = target_encoder(imgs, num_frames=num_frames)
                         h = F.layer_norm(h, (h.size(-1),))  # normalize over feature-dim
                         B = len(h)
                         # -- create targets (masked regions of h)
@@ -335,8 +353,8 @@ def main(args, resume_preempt=False):
                         return h
 
                 def forward_context():
-                    z = encoder(imgs, masks_enc)
-                    z = predictor(z, masks_enc, masks_pred)
+                    z = encoder(imgs, masks_enc, num_frames=num_frames)
+                    z = predictor(z, masks_enc, masks_pred, num_frames=num_frames)
                     return z
 
                 def loss_fn(z, h):

@@ -71,11 +71,21 @@ def init_model(
     model_name='vit_base',
     crop_size=224,
     pred_depth=6,
-    pred_emb_dim=384
+    pred_emb_dim=384,
+    decoupled=False,
+    num_frames=1,
+    hypergraph=False,
+    hypergraph_k=8,
+    hypergraph_chunk_size=4096,
 ):
     encoder = vit.__dict__[model_name](
         img_size=[crop_size],
-        patch_size=patch_size)
+        patch_size=patch_size,
+        decoupled=decoupled,
+        num_frames=num_frames,
+        hypergraph=hypergraph,
+        hypergraph_k=hypergraph_k,
+        hypergraph_chunk_size=hypergraph_chunk_size)
     predictor = vit.__dict__['vit_predictor'](
         num_patches=encoder.patch_embed.num_patches,
         embed_dim=encoder.embed_dim,

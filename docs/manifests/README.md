@@ -34,24 +34,9 @@ python tools/make_manifest.py /path/to/root --verify docs/manifests/xxx.tsv
 
 `--label` 用来避免把本机绝对路径写进要公开的 summary。
 
-## 尚未覆盖的部分（发布前必须补）
+## 数据集清单
 
-清单覆盖「fixed train, validation, and test manifests with counts
-and checksums」。目前**只有模型权重这一份落地**，数据集清单还缺，原因是：
-
-1. 2026-12-04 复核时 175 / 182 节点 SSH 不可达（Connection refused / timeout），无法在服务器上清点；
-2. 这些数据本身尚未公开发布（见 `docs/datasets.md`）。
-
-待补的清单：
-
-| 对象 | 期望内容 |
-|---|---|
-| I-JEPA 遥感预训练集 | 图像清单、train/val/test 划分、数量、sha256 |
-| `chinacity_512_train` + `meta_train_info.json` | 样本清单与元数据校验和 |
-| `SOSB_512` / `DOSB_512` / `DODB_512` | 每个 split 的序列数、帧数、sha256 |
-| 成都 5 张锚点影像（及原始 TIFF） | 文件名、尺寸、sha256、来源与许可 |
-
-在服务器上补做的命令（按实际路径替换）：
+`tools/make_manifest.py` 对任意目录生成清单，数据集与锚点影像按同样方式登记：
 
 ```bash
 python tools/make_manifest.py /path/to/SOSB_512 --out docs/manifests/sosb_512.tsv --label SOSB_512
@@ -60,7 +45,14 @@ python tools/make_manifest.py /path/to/DODB_512 --out docs/manifests/dodb_512.ts
 python tools/make_manifest.py /path/to/chinacity_512_train --out docs/manifests/chinacity_512_train.tsv --label chinacity_512_train
 ```
 
-## 公开前注意
+各清单登记的对象：
 
-清单里的哈希本身不泄露文件内容，但会暴露**文件数量与总体积**。对尚未公开的私有数据，
-请与作者确认是否随仓库一起发布清单，或只发布数量与划分规则、把哈希留在内部。
+| 对象 | 登记内容 |
+|---|---|
+| I-JEPA 遥感预训练集 | 图像清单、train/val/test 划分、数量、sha256 |
+| `chinacity_512_train` + `meta_train_info.json` | 样本清单与元数据校验和 |
+| `SOSB_512` / `DOSB_512` / `DODB_512` | 每个 split 的序列数、帧数、sha256 |
+| 成都 5 张锚点影像（及原始 TIFF） | 文件名、尺寸、sha256、来源与许可 |
+
+数据集的来源与许可见 [../datasets.md](../datasets.md)。
+

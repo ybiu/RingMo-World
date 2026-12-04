@@ -27,12 +27,16 @@ CogVideoX-Fun，配按 regime 分派的 LoRA 专家。
    │
    ├─ WR-Model  (external/ijepa/)
    │    基于 JEPA 的预测式目标，ViT-L 编码器
+   │    时空解耦自注意力（spatial MHA → temporal MHA → MLP）
+   │    超图相关模块，接在编码器输出之上
    │    任务：ERA 视频分类、时序分割、视频理解、场景图生成
    │
-   └─ WG-Model  (scripts/inference/)
+   └─ WG-Model  (scripts/inference/, ringmoworld_wg/)
         CogVideoX-Fun-V1.1-2b-InP + 3 个 LoRA 专家（SOSB / DOSB / DODB）
         专家路由：光流 motion index，τ = 0.7
         （scripts/inference/motion_router.py）
+        对象-背景解耦生成：帧分解、背景光流扭曲、目标生成、运动状态转移
+        （ringmoworld_wg/）
         任务：遥感视频预测、城市扩张预测、插帧、城市扩张插帧
 ```
 
@@ -71,9 +75,12 @@ configs/                     运行时配置模板
   segments_example.json      run_months.py 的自定义锚点对示例
 docs/                        数据集说明、流程说明、文件清单
 external/ijepa/              WR-Model：基于 JEPA 的表征训练
+                             （时空解耦自注意力 + 超图相关模块）
 external/cogvideox_fun_training/
                              WG-Model LoRA 训练叠加层（I-JEPA 条件注入 +
                              三专家 LoRA + 启动脚本），需覆盖到钉死版本的 CogVideoX-Fun
+ringmoworld_wg/              WG-Model 对象-背景解耦生成：帧分解、光流扭曲、
+                             运动状态、motion index、regime 路由、LoRA 专家
 scripts/
   preprocess/
     step1_downsample.py      原始光学影像降采样与切片

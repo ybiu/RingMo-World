@@ -5,11 +5,38 @@ This directory contains the representation-learning implementation used by the R
 ## Contents
 
 - `src/models/vision_transformer.py` contains the ViT encoder and predictor modules.
+- `src/models/decoupled_attention.py` contains the spatiotemporally decoupled self-attention blocks of the WR-Model encoder.
+- `src/models/hypergraph.py` contains the hypergraph correlation module.
 - `src/train.py` is the distributed I-JEPA training entry point.
 - `src/masks/` contains the block mask samplers.
 - `src/datasets/` and `src/transforms.py` provide data loading and augmentation.
 - `configs/ringmoworld_*.yaml` contains the RingMoWorld training configurations.
 - `launch.py` and `pretrain*.sh` provide distributed launch templates.
+- `tests/test_wr_modules.py` self-checks the decoupled attention and hypergraph modules.
+
+## WR-Model encoder options
+
+The encoder is selected through the `meta` section of a config:
+
+| key | meaning |
+|---|---|
+| `decoupled` | use the spatiotemporally decoupled blocks (spatial MHA, temporal MHA, MLP) |
+| `num_frames` | number of frames folded into the batch axis of a clip |
+| `hypergraph` | append the hypergraph correlation module on top of the encoder output |
+| `hypergraph_k` | nodes per hyperedge, i.e. `K` of the KNN search |
+| `hypergraph_chunk_size` | query nodes handled at once when building the hyperedges |
+| `stage` | `1` bypasses the temporal attention, `2` freezes the spatial attention and the MLP |
+
+A clip is passed to the encoder as `[B, C, T, H, W]`; the frames are folded into the
+batch axis so every frame is embedded identically, and the blocks reshape internally
+for the temporal stage. With `num_frames: 1` the encoder is a plain ViT over single
+images, which keeps the existing configurations unchanged.
+
+`configs/ringmoworld_stage1_decoupled_8gpu.yaml` and
+`configs/ringmoworld_stage2_decoupled_8gpu.yaml` are the two-stage pair: stage 1
+learns spatial structure from static imagery with the temporal attention bypassed,
+stage 2 freezes the spatial attention and the MLP and updates only the temporal
+attention, the hypergraph correlation module and the predictor.
 
 ## Running
 
@@ -19,5 +46,10 @@ Training is launched with the provided distributed scripts after setting the dat
 
 The full 6M or 8-GPU configurations require the original training dataset and a multi-GPU environment. Checkpoints and datasets are not included in this repository.
 
+Run the module self-check with:
+
+```bash
+python tests/test_wr_modules.py
+```
 
 

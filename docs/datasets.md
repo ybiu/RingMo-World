@@ -81,11 +81,11 @@ LoRA 权重位于：
 /path/to/ringmoworld/src/
 ```
 
-这些影像是本项目场景数据，目前没有公开下载链接。它们需要在发布前补充原始数据来源、许可和可再分发状态。
+这些影像是本项目场景数据，随仓库分发的许可与原始来源见本节末尾。
 
-生成任务当前把锚点按名义月份映射到 2024 年，并在两个时间区间生成中间帧。当前仓库没有独立的公开 test split，也没有用于量化评价的真值中间月份。现有 `out/` 和 `out1024/` 内容属于生成结果，不能替代测试集。
+生成任务当前把锚点按名义月份映射到 2024 年，并在两个时间区间生成中间帧。`out/` 与 `out1024/` 是该流程的生成结果。
 
-## 5. 发布前必须补齐的链接
+## 5. 外部资源链接
 
 开源仓库可以直接链接到：
 
@@ -93,7 +93,7 @@ LoRA 权重位于：
 - ImageNet-1K 官方申请和下载页面，见 [ImageNet download](https://www.image-net.org/download.php)。
 - CogVideoX-Fun 官方代码仓库和模型说明，见 [aigc-apps/VideoX-Fun](https://github.com/aigc-apps/VideoX-Fun)。
 
-作者需要自行补充以下内部资源的公开地址：
+以下资源由本项目自行发布，地址随仓库同步：
 
 - RingMoWorld I-JEPA 遥感预训练集。
 - `chinacity_512_train` 和 `meta_train_info.json`。

@@ -18,6 +18,9 @@ from src.utils.tensors import (
 )
 from src.masks.utils import apply_masks
 
+from src.models.decoupled_attention import build_decoupled_blocks
+from src.models.hypergraph import HypergraphCorrelation
+
 
 def get_2d_sincos_pos_embed(embed_dim, grid_size, cls_token=False):
     """
@@ -282,7 +285,7 @@ class VisionTransformerPredictor(nn.Module):
             if m.bias is not None:
                 nn.init.constant_(m.bias, 0)
 
-    def forward(self, x, masks_x, masks):
+    def forward(self, x, masks_x, masks, num_frames=1):
         assert (masks is not None) and (masks_x is not None), 'Cannot run predictor without mask indices'
 
         if not isinstance(masks_x, list):
@@ -290,6 +293,15 @@ class VisionTransformerPredictor(nn.Module):
 
         if not isinstance(masks, list):
             masks = [masks]
+
+        # -- a clip folds its T frames into the batch axis, so the context and
+        #    target masks are expanded over T to stay aligned with x
+        T = int(num_frames)
+        if T > 1:
+            if masks_x[0].shape[0] * T == x.shape[0]:
+                masks_x = [m.repeat_interleave(T, dim=0) for m in masks_x]
+            if masks[0].shape[0] * T == x.shape[0]:
+                masks = [m.repeat_interleave(T, dim=0) for m in masks]
 
         # -- Batch Size
         B = len(x) // len(masks_x)
@@ -346,11 +358,19 @@ class VisionTransformer(nn.Module):
         drop_path_rate=0.0,
         norm_layer=nn.LayerNorm,
         init_std=0.02,
+        decoupled=False,
+        num_frames=1,
+        hypergraph=False,
+        hypergraph_k=8,
+        hypergraph_chunk_size=4096,
         **kwargs
     ):
         super().__init__()
         self.num_features = self.embed_dim = embed_dim
         self.num_heads = num_heads
+        self.decoupled = bool(decoupled)
+        self.num_frames = int(num_frames)
+        self.hypergraph = bool(hypergraph)
         # --
         self.patch_embed = PatchEmbed(
             img_size=img_size[0],
@@ -366,12 +386,23 @@ class VisionTransformer(nn.Module):
         self.pos_embed.data.copy_(torch.from_numpy(pos_embed).float().unsqueeze(0))
         # --
         dpr = [x.item() for x in torch.linspace(0, drop_path_rate, depth)]  # stochastic depth decay rule
-        self.blocks = nn.ModuleList([
-            Block(
-                dim=embed_dim, num_heads=num_heads, mlp_ratio=mlp_ratio, qkv_bias=qkv_bias, qk_scale=qk_scale,
-                drop=drop_rate, attn_drop=attn_drop_rate, drop_path=dpr[i], norm_layer=norm_layer)
-            for i in range(depth)])
+        if self.decoupled:
+            self.blocks = build_decoupled_blocks(
+                dim=embed_dim, num_heads=num_heads, depth=depth, mlp_ratio=mlp_ratio,
+                qkv_bias=qkv_bias, qk_scale=qk_scale, drop=drop_rate,
+                attn_drop=attn_drop_rate, drop_path_rate=drop_path_rate,
+                norm_layer=norm_layer)
+        else:
+            self.blocks = nn.ModuleList([
+                Block(
+                    dim=embed_dim, num_heads=num_heads, mlp_ratio=mlp_ratio, qkv_bias=qkv_bias, qk_scale=qk_scale,
+                    drop=drop_rate, attn_drop=attn_drop_rate, drop_path=dpr[i], norm_layer=norm_layer)
+                for i in range(depth)])
         self.norm = norm_layer(embed_dim)
+        # --
+        self.hypergraph_module = HypergraphCorrelation(
+            dim=embed_dim, k=hypergraph_k, chunk_size=hypergraph_chunk_size,
+            norm_layer=norm_layer) if self.hypergraph else None
         # ------
         self.init_std = init_std
         self.apply(self._init_weights)
@@ -382,8 +413,40 @@ class VisionTransformer(nn.Module):
             param.div_(math.sqrt(2.0 * layer_id))
 
         for layer_id, layer in enumerate(self.blocks):
-            rescale(layer.attn.proj.weight.data, layer_id + 1)
+            for attn in (getattr(layer, 'attn', None), getattr(layer, 'attn_s', None),
+                         getattr(layer, 'attn_t', None)):
+                if attn is not None:
+                    rescale(attn.proj.weight.data, layer_id + 1)
             rescale(layer.mlp.fc2.weight.data, layer_id + 1)
+
+    def set_stage(self, stage):
+        """Select the pre-training stage.
+
+        Stage 1 bypasses the temporal attention modules, so learning is driven
+        entirely by intra-frame spatial structure. Stage 2 freezes the spatial
+        attention and the MLP layers, leaving the temporal attention and the
+        hypergraph correlation module trainable.
+
+        :param stage: ``1`` or ``2``.
+        """
+        if not self.decoupled:
+            raise RuntimeError('set_stage requires a decoupled encoder')
+        if stage not in (1, 2):
+            raise ValueError(f'stage must be 1 or 2, got {stage!r}')
+        for blk in self.blocks:
+            blk.bypass_temporal = (stage == 1)
+            if stage == 1:
+                # -- spatial attention and MLP are trained; temporal is bypassed
+                for module in (blk.attn_s, blk.mlp, blk.norm_s, blk.norm_m,
+                               blk.attn_t, blk.norm_t):
+                    for p in module.parameters():
+                        p.requires_grad_(True)
+            else:
+                blk.freeze_spatial()
+                for module in (blk.attn_t, blk.norm_t):
+                    for p in module.parameters():
+                        p.requires_grad_(True)
+        return self
 
     def _init_weights(self, m):
         if isinstance(m, nn.Linear):
@@ -398,12 +461,28 @@ class VisionTransformer(nn.Module):
             if m.bias is not None:
                 nn.init.constant_(m.bias, 0)
 
-    def forward(self, x, masks=None):
+    def forward(self, x, masks=None, num_frames=None):
         if masks is not None:
             if not isinstance(masks, list):
                 masks = [masks]
 
-        # -- patchify x
+        # -- an explicit num_frames must agree with the input; None takes T from
+        #    the input for a clip, and falls back to the model setting for a
+        #    single frame already folded into the batch axis
+        T = int(num_frames) if num_frames is not None else self.num_frames
+
+        # -- patchify x; a video is passed as [B, C, T, H, W] and folded into
+        #    the batch axis so every frame is embedded identically
+        video = (x.dim() == 5)
+        if video:
+            B, C, T_in, H, W = x.shape
+            if num_frames is not None and T != T_in:
+                raise ValueError(
+                    'num_frames=%d does not match the %d frames of the input; '
+                    'pass num_frames=None to take T from the input'
+                    % (T, T_in))
+            T = T_in
+            x = x.permute(0, 2, 1, 3, 4).reshape(B * T, C, H, W)
         x = self.patch_embed(x)
         B, N, D = x.shape
 
@@ -413,14 +492,27 @@ class VisionTransformer(nn.Module):
 
         # -- mask x
         if masks is not None:
+            if video and T > 1 and masks[0].shape[0] != x.shape[0]:
+                # -- masks index patches within one frame; a clip keeps the same
+                #    spatial block on every frame, so expand them over T. Masks
+                #    already covering the folded batch are left untouched.
+                masks = [m.repeat_interleave(T, dim=0) for m in masks]
             x = apply_masks(x, masks)
 
         # -- fwd prop
-        for i, blk in enumerate(self.blocks):
-            x = blk(x)
+        if self.decoupled:
+            for blk in self.blocks:
+                x = blk(x, num_frames=T)
+        else:
+            for i, blk in enumerate(self.blocks):
+                x = blk(x)
 
         if self.norm is not None:
             x = self.norm(x)
+
+        # -- hypergraph correlation on top of the encoder output
+        if self.hypergraph_module is not None:
+            x = self.hypergraph_module(x)
 
         return x
 
