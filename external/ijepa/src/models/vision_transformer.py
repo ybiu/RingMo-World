@@ -285,7 +285,7 @@ class VisionTransformerPredictor(nn.Module):
             if m.bias is not None:
                 nn.init.constant_(m.bias, 0)
 
-    def forward(self, x, masks_x, masks, num_frames=1):
+    def forward(self, x, masks_x, masks, num_frames=1, target_frames=None):
         assert (masks is not None) and (masks_x is not None), 'Cannot run predictor without mask indices'
 
         if not isinstance(masks_x, list):
@@ -295,13 +295,17 @@ class VisionTransformerPredictor(nn.Module):
             masks = [masks]
 
         # -- a clip folds its T frames into the batch axis, so the context and
-        #    target masks are expanded over T to stay aligned with x
+        #    target masks are expanded over T to stay aligned with x. The target
+        #    may cover a different number of frames than the context under the
+        #    frame-level masking modes.
         T = int(num_frames)
+        Tt = int(target_frames) if target_frames else T
         if T > 1:
             if masks_x[0].shape[0] * T == x.shape[0]:
                 masks_x = [m.repeat_interleave(T, dim=0) for m in masks_x]
-            if masks[0].shape[0] * T == x.shape[0]:
-                masks = [m.repeat_interleave(T, dim=0) for m in masks]
+        if Tt > 1:
+            # -- the target masks are expanded over their own frame count
+            masks = [m.repeat_interleave(Tt, dim=0) for m in masks]
 
         # -- Batch Size
         B = len(x) // len(masks_x)
@@ -316,9 +320,15 @@ class VisionTransformerPredictor(nn.Module):
         _, N_ctxt, D = x.shape
 
         # -- concat mask tokens to x
-        pos_embs = self.predictor_pos_embed.repeat(B, 1, 1)
+        #    the target masks cover Tt frames per sample, so their batch axis is
+        #    B * Tt and is independent of the context frame count. Under the
+        #    tube mode the target shares the context frames. The masks were
+        #    already expanded over Tt above, so their leading dimension is the
+        #    target batch size.
+        B_tgt = masks[0].shape[0] if masks[0].dim() > 1 else B
+        pos_embs = self.predictor_pos_embed.repeat(B_tgt, 1, 1)
         pos_embs = apply_masks(pos_embs, masks)
-        pos_embs = repeat_interleave_batch(pos_embs, B, repeat=len(masks_x))
+        pos_embs = repeat_interleave_batch(pos_embs, B_tgt, repeat=len(masks_x))
         # --
         pred_tokens = self.mask_token.repeat(pos_embs.size(0), pos_embs.size(1), 1)
         # --

@@ -30,6 +30,13 @@ mask:
   pred_mask_scale:
   - 0.15
   - 0.2
+  # -- progressive masking only; stage 1 uses tube-wise masking
+  progressive: true
+  m_min: 0.15
+  m_max: 0.85
+  p: 1.0
+  modes:
+  - tube
 meta:
   copy_data: false
   decoupled: true

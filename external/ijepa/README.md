@@ -7,12 +7,14 @@ This directory contains the representation-learning implementation used by the R
 - `src/models/vision_transformer.py` contains the ViT encoder and predictor modules.
 - `src/models/decoupled_attention.py` contains the spatiotemporally decoupled self-attention blocks of the WR-Model encoder.
 - `src/models/hypergraph.py` contains the hypergraph correlation module.
+- `src/masks/multimodal.py` contains the progressive multi-modal mask collator.
 - `src/train.py` is the distributed I-JEPA training entry point.
 - `src/masks/` contains the block mask samplers.
 - `src/datasets/` and `src/transforms.py` provide data loading and augmentation.
 - `configs/ringmoworld_*.yaml` contains the RingMoWorld training configurations.
 - `launch.py` and `pretrain*.sh` provide distributed launch templates.
 - `tests/test_wr_modules.py` self-checks the decoupled attention and hypergraph modules.
+- `tests/test_multimodal_masking.py` self-checks the progressive multi-modal masking.
 
 ## WR-Model encoder options
 
@@ -31,6 +33,24 @@ A clip is passed to the encoder as `[B, C, T, H, W]`; the frames are folded into
 batch axis so every frame is embedded identically, and the blocks reshape internally
 for the temporal stage. With `num_frames: 1` the encoder is a plain ViT over single
 images, which keeps the existing configurations unchanged.
+
+## Progressive multi-modal masking
+
+The `mask` section selects the masking strategy:
+
+| key | meaning |
+|---|---|
+| `progressive` | enable the progressive multi-modal collator |
+| `m_min`, `m_max` | bounds of the masking ratio `m(t)` |
+| `p` | progression rate exponent of `m(t) = m_min + (m_max - m_min)·(t/T_max)^p` |
+| `modes` | masking modes sampled uniformly at each step |
+
+Three modes are available: `tube` masks a spatially contiguous region across all
+frames, `causal` masks the future frames while keeping the past visible, and
+`intermediate` masks interior frames so the content is interpolated from the
+surrounding ones. Stage 1 uses `tube` alone; stage 2 uses all three. The collator
+returns the context and target frame subsets, so frame-level modes fit the encoder,
+which folds the frames of a clip into its batch axis.
 
 `configs/ringmoworld_stage1_decoupled_8gpu.yaml` and
 `configs/ringmoworld_stage2_decoupled_8gpu.yaml` are the two-stage pair: stage 1

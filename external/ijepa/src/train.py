@@ -48,6 +48,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from src.masks.multiblock import MaskCollator as MBMaskCollator
+from src.masks.multimodal import ProgressiveMultiModalMaskCollator as PMMMaskCollator
 from src.masks.utils import apply_masks
 from src.utils.distributed import (
     init_distributed,
@@ -140,6 +141,12 @@ def main(args, resume_preempt=False):
     num_pred_masks = args['mask']['num_pred_masks']  # number of target blocks
     pred_mask_scale = args['mask']['pred_mask_scale']  # scale of target blocks
     aspect_ratio = args['mask']['aspect_ratio']  # aspect ratio of target blocks
+    # -- progressive multi-modal masking (Method, "Progressive Multi-modal Masking")
+    progressive_masking = args['mask'].get('progressive', False)
+    mask_m_min = args['mask'].get('m_min', 0.15)
+    mask_m_max = args['mask'].get('m_max', 0.85)
+    mask_p = args['mask'].get('p', 1.0)
+    mask_modes = tuple(args['mask'].get('modes', ('tube', 'causal', 'intermediate')))
     # --
 
     # -- OPTIMIZATION
@@ -211,16 +218,30 @@ def main(args, resume_preempt=False):
     target_encoder = copy.deepcopy(encoder)
 
     # -- make data transforms
-    mask_collator = MBMaskCollator(
-        input_size=crop_size,
-        patch_size=patch_size,
-        pred_mask_scale=pred_mask_scale,
-        enc_mask_scale=enc_mask_scale,
-        aspect_ratio=aspect_ratio,
-        nenc=num_enc_masks,
-        npred=num_pred_masks,
-        allow_overlap=allow_overlap,
-        min_keep=min_keep)
+    if progressive_masking:
+        mask_collator = PMMMaskCollator(
+            input_size=crop_size,
+            patch_size=patch_size,
+            num_frames=num_frames,
+            m_min=mask_m_min,
+            m_max=mask_m_max,
+            p=mask_p,
+            total_steps=None,
+            modes=mask_modes,
+            min_keep=min_keep)
+        logger.info('Progressive multi-modal masking enabled: modes=%s '
+                    'm_min=%.3f m_max=%.3f p=%.2f', mask_modes, mask_m_min, mask_m_max, mask_p)
+    else:
+        mask_collator = MBMaskCollator(
+            input_size=crop_size,
+            patch_size=patch_size,
+            pred_mask_scale=pred_mask_scale,
+            enc_mask_scale=enc_mask_scale,
+            aspect_ratio=aspect_ratio,
+            nenc=num_enc_masks,
+            npred=num_pred_masks,
+            allow_overlap=allow_overlap,
+            min_keep=min_keep)
 
     transform = make_transforms(
         crop_size=crop_size,
@@ -245,6 +266,10 @@ def main(args, resume_preempt=False):
         copy_data=copy_data,
         drop_last=True)
     ipe = len(unsupervised_loader)
+    if progressive_masking:
+        # -- T_max of the progressive schedule is only known once the loader
+        #    length is available
+        mask_collator.total_steps = int(ipe * num_epochs * ipe_scale)
 
     # -- init optimizer and scheduler
     optimizer, scaler, scheduler, wd_scheduler = init_opt(
@@ -319,7 +344,12 @@ def main(args, resume_preempt=False):
         time_meter = AverageMeter()
 
         optimizer.zero_grad()  # ADD FOR GRAD SUM
-        for itr, (udata, masks_enc, masks_pred) in enumerate(unsupervised_loader):
+        for itr, batch in enumerate(unsupervised_loader):
+            if progressive_masking:
+                udata, masks_enc, masks_pred, frames_enc, frames_pred = batch
+            else:
+                udata, masks_enc, masks_pred = batch
+                frames_enc = frames_pred = None
 
             def load_imgs():
                 # -- unsupervised imgs
@@ -329,10 +359,23 @@ def main(args, resume_preempt=False):
                 return (imgs, masks_1, masks_2)
 
             imgs, masks_enc, masks_pred = load_imgs()
-            # -- a clip folds its T frames into the batch axis, so the masks
-            #    applied outside the encoder are expanded over T as well
-            if num_frames > 1 and imgs.dim() == 5:
-                masks_pred = [m.repeat_interleave(num_frames, dim=0) for m in masks_pred]
+
+            # -- the context and the target see different frame subsets under
+            #    the frame-level masking modes
+            if frames_enc is not None and imgs.dim() == 5:
+                frames_enc = frames_enc.to(device, non_blocking=True)
+                frames_pred = frames_pred.to(device, non_blocking=True)
+                imgs_ctx = imgs.index_select(2, frames_enc)
+                imgs_tgt = imgs.index_select(2, frames_pred) if len(frames_pred) > 0 else None
+                n_ctx = int(frames_enc.numel())
+                n_tgt = int(frames_pred.numel())
+            else:
+                imgs_ctx, imgs_tgt = imgs, imgs
+                n_ctx = n_tgt = (imgs.shape[2] if imgs.dim() == 5 else 1)
+                # -- a clip folds its T frames into the batch axis, so the masks
+                #    applied outside the encoder are expanded over T as well
+                if num_frames > 1 and imgs.dim() == 5:
+                    masks_pred = [m.repeat_interleave(num_frames, dim=0) for m in masks_pred]
             maskA_meter.update(len(masks_enc[0][0]))
             maskB_meter.update(len(masks_pred[0][0]))
 
@@ -344,7 +387,7 @@ def main(args, resume_preempt=False):
 
                 def forward_target():
                     with torch.no_grad():
-                        h = target_encoder(imgs, num_frames=num_frames)
+                        h = target_encoder(imgs_tgt, num_frames=n_tgt)
                         h = F.layer_norm(h, (h.size(-1),))  # normalize over feature-dim
                         B = len(h)
                         # -- create targets (masked regions of h)
@@ -353,8 +396,8 @@ def main(args, resume_preempt=False):
                         return h
 
                 def forward_context():
-                    z = encoder(imgs, masks_enc, num_frames=num_frames)
-                    z = predictor(z, masks_enc, masks_pred, num_frames=num_frames)
+                    z = encoder(imgs_ctx, masks_enc, num_frames=n_ctx)
+                    z = predictor(z, masks_enc, masks_pred, num_frames=n_ctx)
                     return z
 
                 def loss_fn(z, h):
