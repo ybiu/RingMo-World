@@ -1,5 +1,7 @@
 # RingMo-World
 
+[**English README**](README.md)
+
 **RingMo-World: A World Modeling Framework for Dynamic Remote Sensing Perception, Understanding, Prediction, and Generation**
 
 *IEEE Transactions on Geoscience and Remote Sensing* — 稿件 TGRS-2026-03871
