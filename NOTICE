@@ -1,0 +1,28 @@
+RingMoWorld
+Copyright (c) 2026 Yingyan Hou, Yi Jiang, Wanxuan Lu, Liangyu Xu, Yilong Zhang,
+Chao Ren, Hongfeng Yu, Yixiao Wang, Xian Sun
+Aerospace Information Research Institute, Chinese Academy of Sciences
+
+This project is licensed under the Creative Commons Attribution-NonCommercial 4.0
+International License (CC BY-NC 4.0). See LICENSE for the full text.
+
+-------------------------------------------------------------------------------
+Third-party components
+-------------------------------------------------------------------------------
+
+I-JEPA
+  Source:  https://github.com/facebookresearch/ijepa
+  License: Creative Commons Attribution-NonCommercial 4.0 International (CC BY-NC 4.0)
+           Copyright (c) Meta Platforms, Inc. and affiliates.
+  Notes:   The code under external/ijepa/ is adapted from the official I-JEPA
+           repository. The original license text is at external/ijepa/LICENSE.
+
+CogVideoX-Fun / VideoX-Fun
+  Source:  https://github.com/aigc-apps/VideoX-Fun
+  License: Apache License, Version 2.0
+           Copyright (c) Alibaba PAI Team.
+  Notes:   This project does not include CogVideoX-Fun source code. It calls
+           CogVideoX-Fun as an external dependency. The base model weights
+           (CogVideoX-Fun-V1.1-2b-InP) are subject to the CogVideoX Model
+           License; see the model card at
+           https://huggingface.co/alibaba-pai/CogVideoX-Fun-V1.1-2b-InP.

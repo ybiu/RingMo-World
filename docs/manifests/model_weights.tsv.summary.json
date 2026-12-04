@@ -1,0 +1,8 @@
+{
+  "root_label": "CogVideoX-Fun-V1.1-2b-InP",
+  "file_count": 20,
+  "total_bytes": 13799036695,
+  "hash": "sha256",
+  "generated_at_utc": "2026-12-04T13:02:29Z",
+  "manifest": "model_weights.tsv"
+}

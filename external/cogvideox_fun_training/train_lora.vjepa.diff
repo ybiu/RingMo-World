@@ -1,0 +1,246 @@
+--- a/scripts/train_lora.py (upstream 6c39567168)
++++ b/scripts/train_lora.py (176 live, vjepa+experts)
+@@ -51,6 +51,7 @@
+ from transformers.utils import ContextManagers
+ 
+ import datasets
++from torch import nn
+ 
+ current_file_path = os.path.abspath(__file__)
+ project_roots = [os.path.dirname(current_file_path), os.path.dirname(os.path.dirname(current_file_path))]
+@@ -71,6 +72,7 @@
+     CogVideoX_Fun_Pipeline_Inpaint, add_noise_to_reference_video,
+     get_3d_rotary_pos_embed, get_resize_crop_region_for_grid)
+ from cogvideox.utils.lora_utils import create_network, merge_lora, unmerge_lora
++from cogvideox.utils.lora_experts import MultiExpertLoRA
+ from cogvideox.utils.discrete_sampler import DiscreteSampling
+ from cogvideox.utils.utils import get_image_to_video_latent, save_videos_grid
+ 
+@@ -549,6 +551,12 @@
+         help=("The dimension of the LoRA update matrices."),
+     )
+     parser.add_argument(
++        "--num_experts",
++        type=int,
++        default=1,
++        help="按 regime 分派的 LoRA 专家数：1 = 单一共享适配器，3 = SOSB/DOSB/DODB 各一",
++    )
++    parser.add_argument(
+         "--train_text_encoder",
+         action="store_true",
+         help="Whether to train the text encoder. If set, the text encoder should be float32 precision.",
+@@ -656,6 +664,12 @@
+     )
+     parser.add_argument("--save_state", action="store_true", help="Whether or not to save state.")
+ 
++    # parser.add_argument(
++    #     '--tokenizer_max_length', 
++    #     type=int,
++    #     default=226,
++    #     help='Max length of tokenizer'
++    # )
+     parser.add_argument(
+         '--tokenizer_max_length', 
+         type=int,
+@@ -809,16 +823,30 @@
+     transformer3d.requires_grad_(False)
+ 
+     # Lora will work with this...
+-    network = create_network(
+-        1.0,
+-        args.rank,
+-        args.network_alpha,
+-        text_encoder,
+-        transformer3d,
+-        neuron_dropout=None,
+-        add_lora_in_attn_temporal=True,
+-    )
+-    network.apply_to(text_encoder, transformer3d, args.train_text_encoder and not args.training_with_video_token_length, True)
++    def _build_one_expert(idx):
++        """必须建一个、立刻 apply 一个：LoRAModule 改写的是原模块的 forward，
++        后建的专家才能捕获前一个的 forward，从而串成 base + e0 + e1 + e2。"""
++        net = create_network(
++            1.0,
++            args.rank,
++            args.network_alpha,
++            text_encoder,
++            transformer3d,
++            neuron_dropout=None,
++            add_lora_in_attn_temporal=True,
++        )
++        net.apply_to(text_encoder, transformer3d,
++                     args.train_text_encoder and not args.training_with_video_token_length, True)
++        net.set_multiplier(1.0 if idx == 0 else 0.0)
++        return net
++
++    n_experts = max(1, int(args.num_experts))
++    _experts = [_build_one_expert(i) for i in range(n_experts)]
++    if n_experts > 1:
++        network = MultiExpertLoRA(_experts)
++        print("启用 %d 个 regime 专家（按 batch 多数 regime 分派）" % n_experts)
++    else:
++        network = _experts[0]
+ 
+     if args.transformer_path is not None:
+         print(f"From checkpoint: {args.transformer_path}")
+@@ -975,6 +1003,7 @@
+             new_examples["target_token_length"] = target_token_length
+             new_examples["pixel_values"] = []
+             new_examples["text"]         = []
++            new_examples["vjepa_values"] = []
+             # Used in Inpaint mode
+             if args.train_mode != "normal":
+                 new_examples["mask_pixel_values"] = []
+@@ -1069,6 +1098,7 @@
+                     ])
+                 new_examples["pixel_values"].append(transform(pixel_values))
+                 new_examples["text"].append(example["text"])
++                new_examples["vjepa_values"].append(example["vjepa_values"])
+ 
+                 batch_video_length = int(min(batch_video_length, len(pixel_values)))
+ 
+@@ -1092,14 +1122,52 @@
+                     new_examples["mask_pixel_values"].append(mask_pixel_values)
+                     new_examples["mask"].append(mask)
+ 
++            # regime 标签：0=SOSB 1=DOSB 2=DODB，供专家分派使用
++            new_examples["regime"] = torch.tensor(
++                [{"SOSB": 0, "DOSB": 1, "DODB": 2}.get(e.get("regime", "SOSB"), 0)
++                 for e in examples], dtype=torch.long)
++
+             # Limit the number of frames to the same
+             new_examples["pixel_values"] = torch.stack([example[:batch_video_length] for example in new_examples["pixel_values"]])
++            # new_examples["vjepa_values"] = torch.stack([example[:batch_video_length] for example in new_examples["vjepa_values"]])
++            new_examples["vjepa_values"] = torch.stack([
++                torch.from_numpy(example["vjepa_values"][:batch_video_length]) 
++                if isinstance(example["vjepa_values"], np.ndarray) 
++                else example["vjepa_values"][:batch_video_length] 
++                for example in examples
++            ])
+             if args.train_mode != "normal":
+                 new_examples["mask_pixel_values"] = torch.stack([example[:batch_video_length] for example in new_examples["mask_pixel_values"]])
+                 new_examples["mask"] = torch.stack([example[:batch_video_length] for example in new_examples["mask"]])
+ 
+             # Encode prompts when enable_text_encoder_in_dataloader=True
+             if args.enable_text_encoder_in_dataloader:
++                # prompt_ids = tokenizer(
++                #     new_examples['text'], 
++                #     max_length=args.tokenizer_max_length, 
++                #     padding="max_length", 
++                #     add_special_tokens=True, 
++                #     truncation=True, 
++                #     return_tensors="pt"
++                # )
++                # encoder_hidden_states = text_encoder(
++                #     prompt_ids.input_ids,
++                #     return_dict=False
++                # )[0]
++                
++                # # 处理文本编码维度
++                # B, L, D = encoder_hidden_states.shape
++                # text_features = encoder_hidden_states  # [16, 196, 4096]
++                # text_features = text_features[:, :, :int(D*0.75)]  # [16, 196, 3072]
++                
++                # # 处理 vjepa 特征
++                # vjepa_features = new_examples['vjepa_values']  # [B, 1024]
++                
++                # # 将两种特征拼接在一起
++                # combined_features = torch.cat([text_features, vjepa_features], dim=-1)  # [16, 196, 4096]
++                
++                # new_examples['encoder_attention_mask'] = prompt_ids.attention_mask
++                # new_examples['encoder_hidden_states'] = combined_features
+                 prompt_ids = tokenizer(
+                     new_examples['text'], 
+                     max_length=args.tokenizer_max_length, 
+@@ -1115,6 +1183,9 @@
+                 new_examples['encoder_attention_mask'] = prompt_ids.attention_mask
+                 new_examples['encoder_hidden_states'] = encoder_hidden_states
+ 
++            # 在最后的返回前添加
++            new_examples["vjepa_values"] = torch.stack([example[:batch_video_length] for example in new_examples["vjepa_values"]])
++
+             return new_examples
+         
+         # DataLoaders creation:
+@@ -1279,6 +1350,20 @@
+                         save_videos_grid(pixel_value, f"{args.output_dir}/sanity_check/mask_{gif_name[:10] if not text == '' else f'{global_step}-{idx}'}.gif", rescale=True)
+ 
+             with accelerator.accumulate(transformer3d):
++                # 按 regime 分派专家：整批取多数 regime，只激活对应专家
++                _nw = accelerator.unwrap_model(network)
++                if getattr(_nw, "is_multi_expert", False):
++                    _reg = batch.get("regime", None)
++                    if _reg is not None:
++                        _k = int(torch.bincount(_reg.cpu(), minlength=3).argmax().item())
++                        _nw.set_active(min(_k, _nw.num_experts - 1))
++                        _dbg = os.environ.get("EXPERT_DEBUG", "")
++                        if _dbg:
++                            with open(_dbg, "a") as _f:
++                                _f.write("%d %d %s\n" % (
++                                    global_step, _k,
++                                    ",".join(str(int(x)) for x in _reg.cpu().tolist())))
++
+                 # Convert images to latent space
+                 pixel_values = batch["pixel_values"].to(weight_dtype)
+ 
+@@ -1452,6 +1537,18 @@
+                     prompt_embeds = batch['encoder_hidden_states'].to(device=latents.device)
+                 else:
+                     with torch.no_grad():
++                        # prompt_ids = tokenizer(
++                        #     batch['text'], 
++                        #     max_length=args.tokenizer_max_length, 
++                        #     padding="max_length", 
++                        #     add_special_tokens=True, 
++                        #     truncation=True, 
++                        #     return_tensors="pt"
++                        # )
++                        # prompt_embeds = text_encoder(
++                        #     prompt_ids.input_ids.to(latents.device),
++                        #     return_dict=False
++                        # )[0]
+                         prompt_ids = tokenizer(
+                             batch['text'], 
+                             max_length=args.tokenizer_max_length, 
+@@ -1460,10 +1557,32 @@
+                             truncation=True, 
+                             return_tensors="pt"
+                         )
+-                        prompt_embeds = text_encoder(
++                        text_features = text_encoder(
+                             prompt_ids.input_ids.to(latents.device),
+                             return_dict=False
+-                        )[0]
++                        )[0]  # [B, 196, 4096]
++                        
++                        # 处理 vjepa 特征
++                        # 修复：原写法 [:, :B] + [0] 会把 sample0 的前 B 帧当成整个 batch 的条件，与文本错位；
++                        # 现改为每条样本取自己的首帧。回退请用同目录的 train_lora.py.bak_vjepa_align。
++                        vjepa_features = batch['vjepa_values'].to(latents.device)   # [Bv, T, 196, 1024]
++                        vjepa_features = vjepa_features[:, 0, :, :]                 # [Bv, 196, 1024]
++                        # training_with_video_token_length 会把样本 tile 2 或 4 倍、text 同步变长，
++                        # 但 vjepa_values 不会跟着 tile。这里按 text 的 batch 对齐（tile 的语义就是整体重复）。
++                        _bv, _bt = vjepa_features.size(0), text_features.size(0)
++                        if _bv != _bt:
++                            assert _bt % _bv == 0, f"batch 不一致: text {_bt} vs vjepa {_bv}"
++                            vjepa_features = vjepa_features.repeat(_bt // _bv, 1, 1)
++                        vjepa_features = F.pad(vjepa_features, (0, 0, 0, 30), "constant", 0)  # [Bt, 226, 1024]
++                        vjepa_features = vjepa_features.to(dtype=torch.bfloat16)
++                        text_features = text_features[:, :, :3072]  # 取前 3072 维
++                        # print(f"vjepa_features: {vjepa_features.shape}")
++                        # print(f"text_features: {text_features.shape}")
++                        # 拼接特征
++                        prompt_embeds = torch.cat([
++                            text_features,  
++                            vjepa_features
++                        ], dim=-1)  # [B, 196, 4096]
+ 
+                 if args.low_vram and not args.enable_text_encoder_in_dataloader:
+                     text_encoder.to('cpu')
+@@ -1654,4 +1773,4 @@
+ 
+ 
+ if __name__ == "__main__":
+-    main()
++    main()
+\ No newline at end of file

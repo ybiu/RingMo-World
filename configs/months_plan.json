@@ -1,0 +1,16 @@
+{
+  "_说明": "月度产品的唯一事实来源：哪些月份用真实锚点、哪些月份从生成序列里取帧。scripts/postprocess/select_frames.py 读它，step4_assemble.py 的硬编码 PLAN 由 select_frames.py --verify-step4 自动核对。",
+  "year": 2024,
+  "work_size": 1024,
+  "anchors": {
+    "1": "20220116",
+    "2": "20200229",
+    "5": "20250525",
+    "11": "20231127",
+    "12": "20250113"
+  },
+  "segments": [
+    { "name": "feb_may", "m0": 2, "m1": 5, "n": 45, "months": [3, 4] },
+    { "name": "may_nov", "m0": 5, "m1": 11, "n": 45, "months": [6, 7, 8, 9, 10] }
+  ]
+}

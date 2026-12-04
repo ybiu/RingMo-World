@@ -1,0 +1,39 @@
+__pycache__/
+*.py[cod]
+.venv/
+
+# 本机路径配置（含绝对路径，不提交；模板见 configs/ringmoworld.env.example）
+configs/ringmoworld.env
+
+# 权重与大文件
+weights/
+*.safetensors
+*.pth.tar
+*.pt
+*.ckpt
+*.bin
+
+# 流水线产物
+raw_tif/
+work/
+out/
+gen/
+outputs/
+preview/
+probe/
+_test/
+
+# 用户提供的锚点影像
+src/*.png
+src/*.tif
+src/*.tiff
+
+# 日志与媒体
+*.log
+*.mp4
+*.tif
+*.tiff
+
+# 训练输出
+external/ijepa/checkpoints/
+external/ijepa/logs/

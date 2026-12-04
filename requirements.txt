@@ -1,0 +1,49 @@
+# Core — preprocessing and postprocessing (CPU-only, no GPU needed)
+numpy>=1.24
+Pillow>=10.0
+opencv-python>=4.8
+
+# Evaluation — tools/eval_interpolation.py
+# scikit-image provides the SSIM; without it the tool falls back to a numpy
+# implementation of the same default parameters and records `ssim_impl:
+# numpy-fallback` in the output.
+scikit-image>=0.21
+# scipy provides the Fréchet distance (sqrtm) used in FID / FVD.
+scipy>=1.10
+
+# Data preparation for the LoRA training / prediction branches — not needed for
+# the interpolation pipeline (step1–step6) or for inference itself.
+#
+# decord — `scripts/preprocess/build_i2v512.py` imports it at module top level, so a
+#   missing decord makes that script fail with ImportError before any argument is
+#   parsed. It reads the source clips that become the 512² prediction inputs.
+# av (PyAV) — `tools/extract_ijepa.py` imports it inside `read_frames()`, so a missing
+#   av only fails when video features are actually extracted (the `--images` path does
+#   not need it). It decodes the videos frame by frame.
+decord>=0.6.0
+av>=10.0.0
+
+# Inference environment — required by scripts/inference/run_prediction.py
+# and scripts/inference/run_months.py on a GPU server.
+#
+#   torch==2.5.1+cu121
+#   diffusers==0.31.0
+#   transformers==4.46.3
+#   accelerate==1.1.1
+#   safetensors==0.4.5
+#   xformers==0.0.28.post3
+#   deepspeed==0.15.4          # LoRA fine-tuning only
+#
+# Install with:
+#   pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cu121
+#   pip install diffusers==0.31.0 transformers==4.46.3 \
+#               accelerate==1.1.1 safetensors==0.4.5
+#
+# CogVideoX-Fun is not on PyPI — clone it separately and set COGVIDEOX_FUN_ROOT.
+# The commit must be pinned: the scripts import `cogvideox.*` and call
+# `from_pretrained_2d`, which upstream removed when it renamed `cogvideox/` →
+# `videox_fun/` in e1e7145c87 (2025-03-26). Working commit: 6c39567168 (2024-12-16).
+#   git clone https://github.com/aigc-apps/VideoX-Fun.git
+#   cd VideoX-Fun && git checkout 6c39567168
+#   export COGVIDEOX_FUN_ROOT=$PWD
+#   python tools/patch_videox_fun.py $COGVIDEOX_FUN_ROOT

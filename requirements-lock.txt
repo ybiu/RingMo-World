@@ -1,0 +1,57 @@
+# RingMo-World 运行环境锁定（pinned environment）
+#
+# 复核方式：
+#   python tools/check_env.py            # 打印实际版本并与本文件逐项比对
+#   python tools/check_env.py --freeze   # 输出可直接回填本文件的 pip freeze 片段
+#
+# CPU 侧与数据准备侧只写下界（不同机器上跑通的环境不完全一致），
+# 推理侧按 CUDA 12.1 构建固定。
+
+# ---------------------------------------------------------------------------
+# 1. CPU 侧 —— 预处理 / 后处理（step1–step6、select_frames），不需要 GPU
+# ---------------------------------------------------------------------------
+# 来源：requirements.txt 与 pyproject.toml 的下界。
+numpy>=1.24
+Pillow>=10.0
+opencv-python>=4.8
+# 评测工具 tools/eval_interpolation.py 所需：
+# scikit-image 提供 SSIM，scipy 提供 Fréchet 距离的 sqrtm。
+scikit-image>=0.21
+scipy>=1.10
+
+# ---------------------------------------------------------------------------
+# 2. 推理侧 —— run_months.py / run_prediction.py，需要 CUDA GPU
+# ---------------------------------------------------------------------------
+# torch 的 CUDA 构建必须与驱动匹配，声明为 cu121：
+#   pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cu121
+# deepspeed 只有 LoRA 微调需要，纯推理可跳过。
+torch==2.5.1
+diffusers==0.31.0
+transformers==4.46.3
+accelerate==1.1.1
+safetensors==0.4.5
+xformers==0.0.28.post3
+deepspeed==0.15.4
+
+# ---------------------------------------------------------------------------
+# 3. 数据准备侧 —— LoRA 训练 / 预测分支的数据与特征构建，不需要 GPU
+# ---------------------------------------------------------------------------
+# 这两个包不影响核心预处理（step1–step6）：
+#   decord → scripts/preprocess/build_i2v512.py 模块顶层 import，缺了直接 ImportError
+#   av     → tools/extract_ijepa.py 在 read_frames() 函数内 import，缺了只在抽视频特征时报错
+#            （--images 单帧路径不需要 av）
+decord>=0.6.0
+av>=10.0.0
+
+# ---------------------------------------------------------------------------
+# 4. 硬约束
+# ---------------------------------------------------------------------------
+# - CogVideoX-Fun-V1.1-2b-InP 的 model_index.json 声明 "_diffusers_version": "0.30.0.dev0"，
+#   上面固定的 0.31.0 向上兼容。
+# - 上游 VideoX-Fun 的 requirements.txt 下界：
+#     torch>=2.1.2  diffusers>=0.30.1  transformers>=4.46.2  accelerate>=0.25.0
+#   第 2 组的版本号全部满足。
+# - pyproject.toml: requires-python = ">=3.10"
+#
+# 第 4 组只作为约束说明，不写成 requirement 行，避免与第 1、2、3 组重复声明同一个包
+# （pip 遇到重复 requirement 会报 Double requirement given）。

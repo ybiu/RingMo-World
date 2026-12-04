@@ -1,0 +1,11 @@
+--- a/cogvideox/data/dataset_image_video.py (无 regime 透传)
++++ b/cogvideox/data/dataset_image_video.py (176 live)
+@@ -351,6 +351,8 @@
+                 
+                 sample["text"] = name
+                 sample["data_type"] = data_type
++                # regime 透传（meta 无该字段时按 SOSB 处理），供多数表决分派专家
++                sample["regime"] = self.dataset[idx % len(self.dataset)].get("regime", "SOSB")
+                 sample["idx"] = idx
+                 
+                 if len(sample) > 0:
