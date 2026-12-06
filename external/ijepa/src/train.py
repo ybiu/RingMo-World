@@ -264,7 +264,9 @@ def main(args, resume_preempt=False):
         root_path=root_path,
         image_folder=image_folder,
         copy_data=copy_data,
-        drop_last=True)
+        drop_last=True,
+        num_frames=num_frames,
+        sample_stride=int(args['data'].get('sample_stride', 1)))
     ipe = len(unsupervised_loader)
     if progressive_masking:
         # -- T_max of the progressive schedule is only known once the loader
@@ -366,9 +368,15 @@ def main(args, resume_preempt=False):
                 frames_enc = frames_enc.to(device, non_blocking=True)
                 frames_pred = frames_pred.to(device, non_blocking=True)
                 imgs_ctx = imgs.index_select(2, frames_enc)
-                imgs_tgt = imgs.index_select(2, frames_pred) if len(frames_pred) > 0 else None
                 n_ctx = int(frames_enc.numel())
-                n_tgt = int(frames_pred.numel())
+                if len(frames_pred) > 0:
+                    imgs_tgt = imgs.index_select(2, frames_pred)
+                    n_tgt = int(frames_pred.numel())
+                else:
+                    # -- tube has no held-out frames: the target is the same
+                    #    frame set as the context, masked spatially
+                    imgs_tgt = imgs_ctx
+                    n_tgt = n_ctx
             else:
                 imgs_ctx, imgs_tgt = imgs, imgs
                 n_ctx = n_tgt = (imgs.shape[2] if imgs.dim() == 5 else 1)
@@ -390,8 +398,14 @@ def main(args, resume_preempt=False):
                         h = target_encoder(imgs_tgt, num_frames=n_tgt)
                         h = F.layer_norm(h, (h.size(-1),))  # normalize over feature-dim
                         B = len(h)
-                        # -- create targets (masked regions of h)
-                        h = apply_masks(h, masks_pred)
+                        # -- the target encoder does not take masks, so the
+                        #    target masks must be expanded over the held-out
+                        #    frames here (the predictor expands them itself)
+                        masks_tgt = masks_pred
+                        if n_tgt > 1 and masks_pred[0].shape[0] * n_tgt == h.shape[0]:
+                            masks_tgt = [m.repeat_interleave(n_tgt, dim=0)
+                                         for m in masks_pred]
+                        h = apply_masks(h, masks_tgt)
                         h = repeat_interleave_batch(h, B, repeat=len(masks_enc))
                         return h
 

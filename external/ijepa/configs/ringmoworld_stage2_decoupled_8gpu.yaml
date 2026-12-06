@@ -5,7 +5,9 @@ data:
   - 0.3
   - 1.0
   crop_size: 448
-  image_folder: imagefolder
+  # -- stage 2 needs 8-frame clips; use videofolder (frame directories or videos)
+  image_folder: videofolder
+  sample_stride: 1
   num_workers: 8
   pin_mem: true
   root_path: /path/to/ijepa_data_v2
@@ -50,7 +52,8 @@ meta:
   num_frames: 8
   pred_depth: 12
   pred_emb_dim: 384
-  read_checkpoint: null
+  # -- warm start from stage 1; set to null only when resuming this stage's own run
+  read_checkpoint: /path/to/ijepa_logs/ringmoworld_stage1_decoupled_8gpu/jepa-latest.pth.tar
   stage: 2
   use_bfloat16: true
 optimization:

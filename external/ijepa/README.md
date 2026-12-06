@@ -8,6 +8,7 @@ This directory contains the representation-learning implementation used by the R
 - `src/models/decoupled_attention.py` contains the spatiotemporally decoupled self-attention blocks of the WR-Model encoder.
 - `src/models/hypergraph.py` contains the hypergraph correlation module.
 - `src/masks/multimodal.py` contains the progressive multi-modal mask collator.
+- `src/datasets/videofolder.py` supplies multi-frame clips for stage 2.
 - `src/train.py` is the distributed I-JEPA training entry point.
 - `src/masks/` contains the block mask samplers.
 - `src/datasets/` and `src/transforms.py` provide data loading and augmentation.
@@ -15,6 +16,7 @@ This directory contains the representation-learning implementation used by the R
 - `launch.py` and `pretrain*.sh` provide distributed launch templates.
 - `tests/test_wr_modules.py` self-checks the decoupled attention and hypergraph modules.
 - `tests/test_multimodal_masking.py` self-checks the progressive multi-modal masking.
+- `tests/test_data_and_checkpoint.py` self-checks the clip data path and checkpoint compatibility.
 
 ## WR-Model encoder options
 
@@ -58,6 +60,32 @@ learns spatial structure from static imagery with the temporal attention bypasse
 stage 2 freezes the spatial attention and the MLP and updates only the temporal
 attention, the hypergraph correlation module and the predictor.
 
+### Stage-2 clip data
+
+`imagefolder` yields single images and therefore cannot serve the frame-level
+modes (`causal`, `intermediate`). Stage 2 uses `image_folder: videofolder`, which
+expects `root_path` to contain either unpacked frame directories or video files:
+
+```
+root_path/seq_0001/frame_0000.jpg ...   # frame directories
+root_path/seq_0002.mp4 ...              # video files
+```
+
+`num_frames` must match `meta.num_frames`; the collator rejects a clip with a
+different length instead of silently indexing beyond the time dimension. All
+frames of a clip receive the same crop/flip parameters, so temporal attention
+sees motion rather than augmentation. `data.sample_stride` controls the gap
+between sampled frames.
+
+### Checkpoint compatibility
+
+`load_checkpoint` reports missing and ill-shaped tensors instead of silently
+restarting from epoch 0. Plain I-JEPA block keys (`norm1`, `attn`, `norm2`) are
+remapped onto the decoupled blocks (`norm_s`, `attn_s`, `norm_m`); the temporal
+and hypergraph parameters remain newly initialised when absent from the warm
+start. `tools/extract_ijepa.py` detects the architecture of a checkpoint and
+refuses to extract features with a mismatched plain/decoupled encoder.
+
 ## Running
 
 Edit `root_path`, `logging.folder`, GPU count, node count, and rendezvous settings in the selected YAML and shell script. The copied templates use placeholders for machine-specific paths.
@@ -70,6 +98,8 @@ Run the module self-check with:
 
 ```bash
 python tests/test_wr_modules.py
+python tests/test_multimodal_masking.py
+python tests/test_data_and_checkpoint.py
 ```
 
 

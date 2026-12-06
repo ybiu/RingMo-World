@@ -8,6 +8,13 @@ LoRA 训练时每条样本要带一个特征文件，由 `cogvideox/data/dataset
 （见 `scripts/inference/ijepa_cond.py`）。本脚本把视频或图像逐帧过冻结的 WR 编码器，
 产出该文件。
 
+编码器架构
+----------
+本脚本从 checkpoint 的键名（必要时从 args/config/meta 配置）自动推断
+``decoupled`` / ``hypergraph`` / ``num_frames``，构造与权重完全同构的编码器。
+架构不一致时直接报错，不再用 ``strict=False`` 静默漏载时空与超图参数；
+可用 ``--decoupled`` / ``--no-decoupled`` / ``--hypergraph`` / ``--no-hypergraph`` 覆盖。
+
 meta 键名
 ---------
 训练侧读 `data_info.get('jepa_path') or data_info['vjepa_path']`。本脚本写清单时
@@ -69,23 +76,91 @@ import torch.nn.functional as F
 _REPO = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 
 
-def build_encoder(ijepa_dir: str, crop_size: int):
-    """按 helper.init_model 的方式构造 vit_large（embed 1024 / depth 24 / heads 16）。"""
+def build_encoder(ijepa_dir: str, crop_size: int, decoupled: bool = False,
+                  num_frames: int = 1, hypergraph: bool = False,
+                  hypergraph_k: int = 8, hypergraph_chunk_size: int = 4096,
+                  model_name: str = "vit_large"):
+    """按 helper.init_model 的方式构造与检查点同架构的 vit_large。"""
     sys.path.insert(0, ijepa_dir)
     from src.models import vision_transformer as vit  # noqa: E402
 
-    model = vit.vit_large(img_size=[crop_size], patch_size=16)
+    if model_name not in vit.__dict__:
+        raise ValueError("unknown model_name %r" % model_name)
+    model = vit.__dict__[model_name](
+        img_size=[crop_size], patch_size=16, decoupled=decoupled,
+        num_frames=num_frames, hypergraph=hypergraph,
+        hypergraph_k=hypergraph_k, hypergraph_chunk_size=hypergraph_chunk_size)
     return model
 
 
-def load_weights(model, ckpt_path: str, which: str):
+def detect_architecture(ckpt_path: str, which: str):
+    """从 checkpoint 的配置或键名推断编码器架构。"""
     ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
     sd = ck[which]
-    # 兼容 DataParallel / DDP 的 module. 前缀
+    cfg = ck.get("args") or ck.get("config") or ck.get("meta") or {}
+    if not isinstance(cfg, dict):
+        cfg = {}
+
+    def pick(key, default):
+        for scope in (cfg, cfg.get("meta", {}), cfg.get("model", {}) if isinstance(cfg.get("model"), dict) else {}):
+            if isinstance(scope, dict) and key in scope:
+                return scope[key]
+        return default
+
+    decoupled = pick("decoupled", None)
+    hypergraph = pick("hypergraph", None)
+    num_frames = pick("num_frames", None)
+    if decoupled is None:
+        decoupled = any(".attn_t." in k for k in sd)
+    if hypergraph is None:
+        hypergraph = any("hypergraph_module." in k for k in sd)
+    return {
+        "decoupled": bool(decoupled),
+        "hypergraph": bool(hypergraph),
+        "num_frames": int(num_frames or 1),
+        "hypergraph_k": int(pick("hypergraph_k", 8)),
+        "hypergraph_chunk_size": int(pick("hypergraph_chunk_size", 4096)),
+    }
+
+
+def load_weights(model, ckpt_path: str, which: str):
+    """严格加载：架构不一致时报错，不再用 strict=False 静默漏载。"""
+    from src.helper import remap_state_dict  # noqa: E402
+
+    ck = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    sd = remap_state_dict(ck[which], model)
     if any(k.startswith("module.") for k in sd):
         sd = {k[len("module."):]: v for k, v in sd.items()}
+    expected = model.state_dict()
+    shaped = [k for k, v in sd.items()
+              if k in expected and tuple(v.shape) != tuple(expected[k].shape)]
+    if shaped:
+        raise RuntimeError("检查点有 %d 个张量形状与模型不符，例如 %s" % (len(shaped), shaped[:3]))
     missing, unexpected = model.load_state_dict(sd, strict=False)
+
+    new_tokens = ("attn_t.", "norm_t.", "hypergraph_module.")
+    decoupled = bool(getattr(model, "decoupled", False))
+    hypergraph = bool(getattr(model, "hypergraph", False))
+    ckpt_decoupled = any(".attn_t." in k for k in ck[which])
+    ckpt_hypergraph = any("hypergraph_module." in k for k in ck[which])
+
+    if (decoupled and not ckpt_decoupled) or (hypergraph and not ckpt_hypergraph):
+        raise RuntimeError(
+            "检查点是普通 I-JEPA 架构，但提取器启用了 decoupled=%s / hypergraph=%s；"
+            "新增参数 %d 个不在检查点中，拒绝提特征。"
+            % (decoupled, hypergraph,
+               len([k for k in missing if any(t in k for t in new_tokens)])))
+    if ckpt_decoupled and not decoupled:
+        raise RuntimeError("检查点含时空解耦参数，但提取器被构造为普通 ViT；请用 --decoupled。")
+    if ckpt_hypergraph and not hypergraph:
+        raise RuntimeError("检查点含超图参数，但提取器被构造为普通 ViT；请用 --hypergraph。")
+
+    bad_missing = [k for k in missing if not any(t in k for t in new_tokens)]
+    if bad_missing:
+        raise RuntimeError("检查点缺少 %d 个必要参数，例如 %s" % (len(bad_missing), bad_missing[:5]))
+
     print(f"[权重] 来源键 {which}，epoch={ck.get('epoch')}，"
+          f"架构 decoupled={decoupled} hypergraph={hypergraph} T={getattr(model, 'num_frames', 1)}，"
           f"缺失 {len(missing)}，多余 {len(unexpected)}")
     if missing:
         print("  缺失示例:", missing[:5])
@@ -165,6 +240,14 @@ def main():
     ap.add_argument("--ijepa", default=os.path.join(_REPO, "external", "ijepa"),
                     help="iJEPA 代码目录（默认用仓库自带的 external/ijepa）")
     ap.add_argument("--which", default="target_encoder", choices=["target_encoder", "encoder"])
+    ap.add_argument("--decoupled", action=argparse.BooleanOptionalAction, default=None,
+                    help="是否启用时空解耦注意力；默认从 checkpoint 自动推断")
+    ap.add_argument("--hypergraph", action=argparse.BooleanOptionalAction, default=None,
+                    help="是否启用超图相关模块；默认从 checkpoint 自动推断")
+    ap.add_argument("--num-frames", type=int, default=None,
+                    help="编码器的帧数；默认从 checkpoint 配置推断，缺失时为 1")
+    ap.add_argument("--hypergraph-k", type=int, default=None)
+    ap.add_argument("--hypergraph-chunk-size", type=int, default=None)
     ap.add_argument("--meta", help="训练清单 JSON（每条含 file_path）；与 --images 二选一")
     ap.add_argument("--root", help="file_path 相对其解析的根目录")
     ap.add_argument("--images", nargs="+", help="直接给图像路径（推理侧单帧用）")
@@ -196,7 +279,20 @@ def main():
 
     os.makedirs(args.out, exist_ok=True)
 
-    model = build_encoder(args.ijepa, args.crop_size)
+    arch = detect_architecture(args.ckpt, args.which)
+    decoupled = arch["decoupled"] if args.decoupled is None else args.decoupled
+    hypergraph = arch["hypergraph"] if args.hypergraph is None else args.hypergraph
+    num_frames = arch["num_frames"] if args.num_frames is None else args.num_frames
+    hypergraph_k = arch["hypergraph_k"] if args.hypergraph_k is None else args.hypergraph_k
+    chunk_size = (arch["hypergraph_chunk_size"] if args.hypergraph_chunk_size is None
+                  else args.hypergraph_chunk_size)
+    print(f"[架构] 自动推断 decoupled={arch['decoupled']} "
+          f"hypergraph={arch['hypergraph']} T={arch['num_frames']}；"
+          f"实际使用 decoupled={decoupled} hypergraph={hypergraph} T={num_frames}")
+
+    model = build_encoder(args.ijepa, args.crop_size, decoupled=decoupled,
+                          num_frames=num_frames, hypergraph=hypergraph,
+                          hypergraph_k=hypergraph_k, hypergraph_chunk_size=chunk_size)
     epoch = load_weights(model, args.ckpt, args.which)
     model.eval().to(args.device)
     for p in model.parameters():

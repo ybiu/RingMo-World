@@ -6,6 +6,7 @@
 #
 
 import logging
+import os
 import sys
 
 import torch
@@ -20,6 +21,75 @@ logging.basicConfig(stream=sys.stdout, level=logging.INFO)
 logger = logging.getLogger()
 
 
+# -- parameters introduced by the decoupled / hypergraph architecture; they are
+#    expected to be absent when warm-starting from a plain I-JEPA checkpoint
+_NEW_MODULE_KEYS = ('attn_t.', 'norm_t.', 'hypergraph_module.')
+
+
+def _unwrap(model):
+    """Return the bare module when a DDP wrapper was passed in."""
+    return model.module if hasattr(model, 'module') else model
+
+
+def remap_state_dict(state_dict, model):
+    """Map plain ViT block keys onto the spatiotemporally decoupled blocks.
+
+    A plain I-JEPA block has ``norm1 / attn / norm2``; a decoupled block has
+    ``norm_s / attn_s / norm_m`` plus the new temporal stage. Without this
+    remap, warm-starting stage 2 from a plain checkpoint would silently leave
+    all spatial weights at random initialisation.
+    """
+    model = _unwrap(model)
+    if any(k.startswith('module.') for k in state_dict):
+        state_dict = {k[len('module.'):]: v for k, v in state_dict.items()}
+    decoupled = bool(getattr(model, 'decoupled', False))
+    plain = any(k.startswith('blocks.0.attn.') for k in state_dict)
+    if not (decoupled and plain):
+        return state_dict
+
+    out = {}
+    for key, value in state_dict.items():
+        parts = key.split('.')
+        # -- blocks.<layer>.<module>.<param>: the module name sits at index 2
+        if len(parts) > 3 and parts[0] == 'blocks':
+            b = 2
+            if parts[b] == 'attn':
+                parts[b] = 'attn_s'
+            elif parts[b] == 'norm1':
+                parts[b] = 'norm_s'
+            elif parts[b] == 'norm2':
+                parts[b] = 'norm_m'
+        out['.'.join(parts)] = value
+    return out
+
+
+def _load_one(model, checkpoint, name, epoch):
+    model = _unwrap(model)
+    state = remap_state_dict(checkpoint, model)
+    if any(k.startswith('module.') for k in state):
+        state = {k[len('module.'):]: v for k, v in state.items()}
+    expected = model.state_dict()
+    shaped = [k for k, v in state.items()
+              if k in expected and tuple(v.shape) != tuple(expected[k].shape)]
+    if shaped:
+        raise RuntimeError(
+            '%s: %d tensors have a different shape than the model, e.g. %s'
+            % (name, len(shaped), shaped[:3]))
+    info = model.load_state_dict(state, strict=False)
+    missing = list(info.missing_keys)
+    unexpected = list(info.unexpected_keys)
+    bad = [k for k in missing if not any(token in k for token in _NEW_MODULE_KEYS)]
+    if bad:
+        raise RuntimeError(
+            '%s: %d checkpoint parameters could not be loaded, e.g. %s'
+            % (name, len(bad), bad[:5]))
+    if missing or unexpected:
+        logger.warning('%s: epoch %s loaded with %d new-module missing and %d '
+                       'unexpected keys', name, epoch, len(missing), len(unexpected))
+    else:
+        logger.info('%s: loaded all parameters from epoch %s', name, epoch)
+
+
 def load_checkpoint(
     device,
     r_path,
@@ -29,39 +99,29 @@ def load_checkpoint(
     opt,
     scaler,
 ):
-    try:
-        checkpoint = torch.load(r_path, map_location=torch.device('cpu'))
-        epoch = checkpoint['epoch']
+    """Resume from ``r_path``; a mismatch is reported instead of silently restarting.
 
-        # -- loading encoder
-        pretrained_dict = checkpoint['encoder']
-        msg = encoder.load_state_dict(pretrained_dict)
-        logger.info(f'loaded pretrained encoder from epoch {epoch} with msg: {msg}')
+    Optimizer state and epoch are restored only when every component loads
+    cleanly. A missing file is the one recoverable case: it means "no resume
+    available" and is reported as such.
+    """
+    if not os.path.exists(r_path):
+        raise FileNotFoundError('checkpoint not found: %s' % r_path)
+    checkpoint = torch.load(r_path, map_location=torch.device('cpu'), weights_only=False)
+    epoch = int(checkpoint['epoch'])
 
-        # -- loading predictor
-        pretrained_dict = checkpoint['predictor']
-        msg = predictor.load_state_dict(pretrained_dict)
-        logger.info(f'loaded pretrained encoder from epoch {epoch} with msg: {msg}')
+    if encoder is not None:
+        _load_one(encoder, checkpoint['encoder'], 'encoder', epoch)
+    if predictor is not None:
+        _load_one(predictor, checkpoint['predictor'], 'predictor', epoch)
+    if target_encoder is not None:
+        _load_one(target_encoder, checkpoint['target_encoder'], 'target_encoder', epoch)
 
-        # -- loading target_encoder
-        if target_encoder is not None:
-            print(list(checkpoint.keys()))
-            pretrained_dict = checkpoint['target_encoder']
-            msg = target_encoder.load_state_dict(pretrained_dict)
-            logger.info(f'loaded pretrained encoder from epoch {epoch} with msg: {msg}')
-
-        # -- loading optimizer
-        opt.load_state_dict(checkpoint['opt'])
-        if scaler is not None:
-            scaler.load_state_dict(checkpoint['scaler'])
-        logger.info(f'loaded optimizers from epoch {epoch}')
-        logger.info(f'read-path: {r_path}')
-        del checkpoint
-
-    except Exception as e:
-        logger.info(f'Encountered exception when loading checkpoint {e}')
-        epoch = 0
-
+    opt.load_state_dict(checkpoint['opt'])
+    if scaler is not None and checkpoint.get('scaler') is not None:
+        scaler.load_state_dict(checkpoint['scaler'])
+    logger.info('loaded optimizers from epoch %s; read-path: %s', epoch, r_path)
+    del checkpoint
     return encoder, predictor, target_encoder, opt, scaler, epoch
 
 

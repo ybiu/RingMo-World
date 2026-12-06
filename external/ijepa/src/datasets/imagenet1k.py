@@ -16,6 +16,8 @@ from logging import getLogger
 import torch
 import torchvision
 
+from src.datasets.videofolder import VideoFolder
+
 _GLOBAL_SEED = 0
 logger = getLogger()
 
@@ -33,16 +35,28 @@ def make_imagenet1k(
     training=True,
     copy_data=False,
     drop_last=True,
-    subset_file=None
+    subset_file=None,
+    num_frames=1,
+    sample_stride=1
 ):
-    dataset = ImageNet(
-        root=root_path,
-        image_folder=image_folder,
-        transform=transform,
-        train=training,
-        copy_data=copy_data,
-        index_targets=False)
+    if image_folder == 'videofolder':
+        # -- stage 2 needs clips, not single images; ImageFolder cannot provide them
+        dataset = VideoFolder(
+            root=root_path,
+            num_frames=num_frames,
+            transform=transform,
+            sample_stride=sample_stride)
+    else:
+        dataset = ImageNet(
+            root=root_path,
+            image_folder=image_folder,
+            transform=transform,
+            train=training,
+            copy_data=copy_data,
+            index_targets=False)
     if subset_file is not None:
+        if image_folder == 'videofolder':
+            raise ValueError('subset_file is not supported with videofolder')
         dataset = ImageNetSubset(dataset, subset_file)
     logger.info('ImageNet dataset created')
     dist_sampler = torch.utils.data.distributed.DistributedSampler(

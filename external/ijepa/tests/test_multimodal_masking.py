@@ -107,22 +107,31 @@ def main():
     check('masks_pred is a list of [B, n_keep]', len(masks_pred) == 1 and masks_pred[0].dim() == 2)
     check('frame indices are tensors', f_enc.dtype == torch.long and f_pred.dtype == torch.long)
 
-    # -- tube: context and target patches partition the grid
+    # -- tube: context and target partition the grid for EVERY sample
     n_patches = (64 // 16) ** 2
-    ctx, pred = masks_enc[0][0], masks_pred[0][0]
-    check('tube context and target partition the patch grid',
-          set(ctx.tolist()) | set(pred.tolist()) == set(range(n_patches))
-          and not (set(ctx.tolist()) & set(pred.tolist())),
-          'ctx=%d pred=%d total=%d' % (len(ctx), len(pred), n_patches))
+    ctx_all, pred_all = masks_enc[0], masks_pred[0]
+    partitions = []
+    for b in range(ctx_all.shape[0]):
+        a = set(ctx_all[b].tolist())
+        p = set(pred_all[b].tolist())
+        partitions.append((a | p) == set(range(n_patches)) and not (a & p))
+    check('tube context/target partition the grid for every sample', all(partitions),
+          'samples=%d bad=%d' % (len(partitions), partitions.count(False)))
 
-    # -- the target block is spatially contiguous
-    grid = torch.zeros(n_patches, dtype=torch.int32)
-    grid[pred] = 1
-    grid = grid.reshape(64 // 16, 64 // 16)
-    rows = torch.nonzero(grid.any(dim=1)).squeeze(-1)
-    cols = torch.nonzero(grid.any(dim=0)).squeeze(-1)
-    contiguous = bool(grid[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1].all())
-    check('tube target is a contiguous spatial block', contiguous)
+    # -- the target block must be rectangular for every sample
+    def is_rectangle(idx):
+        grid = torch.zeros(n_patches, dtype=torch.int32)
+        grid[idx] = 1
+        grid = grid.reshape(64 // 16, 64 // 16)
+        rows = torch.nonzero(grid.any(dim=1)).squeeze(-1)
+        cols = torch.nonzero(grid.any(dim=0)).squeeze(-1)
+        if len(rows) == 0 or len(cols) == 0:
+            return False
+        return bool(grid[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1].all())
+
+    rects = [is_rectangle(p) for p in pred_all]
+    check('tube target is a contiguous spatial block for every sample', all(rects),
+          'samples=%d bad=%d' % (len(rects), rects.count(False)))
 
     # -- frame-level modes report their subsets
     col3 = ProgressiveMultiModalMaskCollator(input_size=64, patch_size=16, num_frames=8,

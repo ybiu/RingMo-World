@@ -58,6 +58,8 @@ def mask_ratio(step, total_steps, m_min, m_max, p=1.0):
     :param p: progression rate exponent.
     :return: the masking ratio at ``step``, clamped to ``[m_min, m_max]``.
     """
+    if total_steps is None:
+        return float(m_min)
     if total_steps <= 0:
         return float(m_max)
     progress = min(max(float(step) / float(total_steps), 0.0), 1.0)
@@ -193,6 +195,13 @@ class ProgressiveMultiModalMaskCollator(object):
         if clips.dim() == 4:
             # -- single images [B, C, H, W] become one-frame clips
             clips = clips.unsqueeze(2)
+        if clips.dim() != 5:
+            raise ValueError('expected clips [B, C, T, H, W], got shape %s' % (tuple(clips.shape),))
+        if clips.shape[2] != self.num_frames:
+            raise ValueError(
+                'collator expects %d frames but the dataset delivered %d; '
+                'use imagefolder with num_frames=1 or videofolder with '
+                'num_frames>1' % (self.num_frames, clips.shape[2]))
         seed = self.step()
         g = torch.Generator()
         g.manual_seed(seed)
@@ -203,37 +212,26 @@ class ProgressiveMultiModalMaskCollator(object):
 
         frames_enc, frames_pred = self._frame_subset(mode, ratio, g)
 
-        masks_enc, masks_pred = [], []
-        for _ in range(B):
-            if mode == 'tube':
-                # -- the same spatial block on every frame, so the context keeps
-                #    its complement and the target is the block itself
-                block = self._block(ratio, g)
-                complement = torch.ones(self.num_patches, dtype=torch.int32)
-                complement[block] = 0
-                ctx = torch.nonzero(complement).squeeze(-1)
-                if len(ctx) < self.min_keep:
-                    ctx = torch.arange(self.num_patches)
-                masks_enc.append(ctx)
-                masks_pred.append(block)
-            else:
-                # -- frame-level modes: the context sees every patch of the
-                #    visible frames, the target is every patch of the held-out
-                #    frames
-                masks_enc.append(torch.arange(self.num_patches))
-                masks_pred.append(torch.arange(self.num_patches))
-
-        min_enc = min(len(m) for m in masks_enc)
-        min_pred = min(len(m) for m in masks_pred)
-        masks_enc = torch.stack([m[:min_enc] for m in masks_enc])
-        masks_pred = torch.stack([m[:min_pred] for m in masks_pred])
         if mode == 'tube':
-            # -- trimming would break the context / target partition, so keep the
-            #    block of the smallest sample and re-derive its complement
-            block = masks_pred[0]
+            # -- one contiguous block shared by the whole batch; the context is
+            #    its exact complement, so the two partition the patch grid for
+            #    every sample. No per-sample sampling or trimming is involved.
+            block = self._block(ratio, g)
             complement = torch.ones(self.num_patches, dtype=torch.int32)
             complement[block] = 0
-            masks_enc = torch.stack([torch.nonzero(complement).squeeze(-1)] * B)
+            ctx = torch.nonzero(complement).squeeze(-1)
+            if len(ctx) < self.min_keep:
+                ctx = torch.arange(self.num_patches)
+            mask_t = ctx.long()
+            mask_p = block.long()
+            masks_enc = torch.stack([mask_t] * B)
+            masks_pred = torch.stack([mask_p] * B)
+        else:
+            # -- frame-level modes: the context sees every patch of the visible
+            #    frames, the target is every patch of the held-out frames
+            mask_all = torch.arange(self.num_patches)
+            masks_enc = torch.stack([mask_all] * B)
+            masks_pred = torch.stack([mask_all] * B)
 
         frames_enc = torch.tensor(frames_enc, dtype=torch.long)
         frames_pred = torch.tensor(frames_pred, dtype=torch.long)
