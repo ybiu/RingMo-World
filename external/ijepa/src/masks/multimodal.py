@@ -49,7 +49,7 @@ MODES = ('tube', 'causal', 'intermediate')
 
 
 def mask_ratio(step, total_steps, m_min, m_max, p=1.0):
-    """Progressive masking ratio ``m(t)`` of the manuscript.
+    """Progressive masking ratio ``m(t)`` of the paper.
 
     :param step: current training step ``t``.
     :param total_steps: ``T_max``, the total number of training steps.

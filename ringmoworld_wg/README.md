@@ -1,6 +1,6 @@
 # ringmoworld_wg — WG-Model 解耦生成与光流路由
 
-论文 **RingMo-World**（TGRS-2026-03871）Method 第 III-B 节 "WG-Model" 的参考实现。
+论文 **RingMo-World** Method 第 III-B 节 "WG-Model" 的参考实现。
 
 ## 对应论文公式
 

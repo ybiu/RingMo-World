@@ -66,7 +66,7 @@ class HypergraphCorrelation(nn.Module):
     :param k: nodes per hyperedge, i.e. ``K`` of the KNN search.
     :param learnable_temperature: whether ``tau`` is a learnable parameter.
     :param temperature: initial value of ``tau``.
-    :param residual: add the module output to its input. The manuscript appends
+    :param residual: add the module output to its input. The paper appends
         the module on top of the encoder output; the residual form keeps the
         encoder representation intact at initialisation, where ``Theta`` is
         zero and the module is an exact no-op.

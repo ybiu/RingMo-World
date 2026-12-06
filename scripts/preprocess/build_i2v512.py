@@ -46,7 +46,7 @@ RES = 512              # 默认值；--res 可覆盖
 TEST_PER_REGIME = 20
 SEED = 42
 
-# 论文预测协议（Experiment.tex L307）的口径，用 --frames 8 --res 256 启用：
+# 论文预测协议的口径，用 --frames 8 --res 256 启用：
 #   「non-overlapping sliding windows of length 40 and uniformly sample 8 frames per window.
 #    The first 4 frames serve as input and the next 4 as ground truth.
 #    All frames are resized to 256×256.」
@@ -112,11 +112,11 @@ def main():
     ap.add_argument("--out", required=True, help="输出根目录")
     ap.add_argument("--frames", type=int, default=N_FRAMES,
                     help="每条序列均匀取多少帧。默认 %d（i2v512 口径）；"
-                         "论文预测协议用 %d（4 帧入 + 4 帧出，Experiment.tex L307）"
+                         "论文预测协议用 %d（4 帧入 + 4 帧出）"
                          % (N_FRAMES, PAPER_FRAMES))
     ap.add_argument("--res", type=int, default=RES,
                     help="输出边长（短边缩放 + 中心裁剪）。默认 %d（i2v512 口径）；"
-                         "论文预测协议用 %d（Experiment.tex L307「resized to 256x256」）"
+                         "论文预测协议用 %d（resized to 256x256）"
                          % (RES, PAPER_RES))
     ap.add_argument("--test-per-regime", type=int, default=TEST_PER_REGIME,
                     help="每个 regime 划到 test 的序列数，默认 %d" % TEST_PER_REGIME)

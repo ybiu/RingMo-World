@@ -543,15 +543,14 @@ def parse_args():
         type=int,
         default=256,
         help=("The dimension of the LoRA update matrices. "
-              "论文 Experiment.tex L16/L311 写 rank 256（L507 的 'total adapter rank of 384' "
-              "与之不一致，以 L16/L311 为准）。"),
+              "论文正文对 rank 有 256 与三专家合计 384 两种表述，"
+              "此处沿用单专家口径 256。"),
     )
     parser.add_argument(
         "--network_alpha",
         type=int,
         default=128,
         help=("LoRA alpha。论文未显式给出；此处按社区惯例取 rank 的一半（alpha/rank = 0.5）。"
-              "注意 176 上按 rank=128 训练的 ckpt 用的是 alpha=64，同样是 0.5 —— "
               "推理侧一律从 ckpt 的 *.alpha 反推，不依赖本默认值。"),
     )
     parser.add_argument(

@@ -7,14 +7,14 @@ The three regimes of Method.tex, Sec. III-B:
     DOSB  dynamic object + static background   (F_t ~= 0 for the background)
     DODB  dynamic object + dynamic background
 
-Routing rule (motion index threshold ``tau = 0.7``, Experiment.tex):
+Routing rule (motion index threshold ``tau = 0.7``):
 
     mi_target <  tau                     ->  SOSB
     mi_target >= tau  and  mi_bg <  tau  ->  DOSB
     mi_target >= tau  and  mi_bg >= tau  ->  DODB
 
 The threshold is applied to the *target* motion index first (this is exactly
-what the manuscript says: "Targets below the threshold are assigned to the
+what the paper specifies: "Targets below the threshold are assigned to the
 static-target experts, and targets above are routed to the dynamic-target
 experts"); the background index then splits DOSB from DODB.
 """

@@ -12,7 +12,7 @@ RingMo-World_final/sections/Method.tex, Sec. III-B ("WG-Model"):
 
 plus the regime router that assigns each sample to one of three
 regime-specific LoRA experts (SOSB / DOSB / DODB) using the motion index
-with threshold 0.7 (see Experiment.tex, Implementation Details).
+with threshold 0.7 (see the paper's Implementation Details).
 
 Modules
 -------

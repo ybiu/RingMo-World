@@ -389,7 +389,7 @@ def _route_by_motion_index(seq_dir: str, seq_id: str, cfg: dict, args):
     - ``Method.tex`` L174：Farneback（4 层金字塔 / 21×21 窗 / 5 次迭代 / poly_n=5 / σ=1.2），
       index = 掩码内外 mean|F| / 10 px，clip 到 [0,1]，阈值 0.7。
     - ``Method.tex`` L179：推理时同样用**可用输入帧**算 index 选专家，无 learned gating。
-    - ``Experiment.tex`` L21：ROI 是任务输入，路由只在给定区域上算。
+    - 论文实验部分：ROI 是任务输入，路由只在给定区域上算。
 
     只用**条件帧**（前 ``n_cond`` 帧）算 —— 预测帧还不存在，这与 L179 的
     「computed from the available input frames」一致。

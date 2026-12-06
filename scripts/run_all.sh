@@ -279,11 +279,11 @@ if [ "$WITH_PRED" = "1" ]; then
   #
   # 协议（起默认按论文）：
   #   PRED_PROTOCOL=paper（默认）  4 帧入 → 4 帧出、256²、motion index 路由
-  #                               （论文 Experiment.tex L304/L307、L21）
+  #                               （论文实验部分）
   #   PRED_PROTOCOL=i2v512         4 条件 + 5 预测、512²、按目录名路由
   #                               （4 入 5 出、512²、按目录名路由）
   # 路由：PRED_ROUTING=motion-index（默认，论文）/ dirname（集群口径）
-  # ROI：ROI_DIR 给了就按论文在给定区域上算 index（Experiment.tex L21）
+  # ROI：ROI_DIR 给了就按论文在给定区域上算 index
   _pred_args="--data-root ${PRED_DATA_ROOT:-} --ckpt ${LORA_PATH:-}"
   _pred_args="$_pred_args --num-experts ${NUM_EXPERTS:-3} --steps $STEPS --seed $SEED"
   _pred_args="$_pred_args --protocol ${PRED_PROTOCOL:-paper} --routing ${PRED_ROUTING:-motion-index}"

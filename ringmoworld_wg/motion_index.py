@@ -1,10 +1,10 @@
 """
 Operational definition of the motion index used for regime routing.
 
-The manuscript (Experiment.tex, Implementation Details) states that samples are
+The paper (Implementation Details) states that samples are
 filtered with a **motion index threshold of 0.7**: targets below the threshold
 go to the static-target experts, targets above are routed to the dynamic-target
-experts. The manuscript does not pin down a closed-form expression, so we define
+experts. The paper does not pin down a closed-form expression, so we define
 one here explicitly and deterministically, and keep it in [0, 1] so that the 0.7
 threshold is interpretable.
 
