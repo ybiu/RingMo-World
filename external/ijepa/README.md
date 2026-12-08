@@ -1,105 +1,85 @@
-# I-JEPA / RingMoWorld representation training
+# V-JEPA
 
-This directory contains the representation-learning implementation used by the RingMoWorld experiments. It is kept as an external component because it has its own upstream license and dependency stack.
+基于 [V-JEPA](https://github.com/facebookresearch/jepa) 的训练代码。
 
-## Contents
+## 训练使用说明
 
-- `src/models/vision_transformer.py` contains the ViT encoder and predictor modules.
-- `src/models/decoupled_attention.py` contains the spatiotemporally decoupled self-attention blocks of the WR-Model encoder.
-- `src/models/hypergraph.py` contains the hypergraph correlation module.
-- `src/masks/multimodal.py` contains the progressive multi-modal mask collator.
-- `src/datasets/videofolder.py` supplies multi-frame clips for stage 2.
-- `src/train.py` is the distributed I-JEPA training entry point.
-- `src/masks/` contains the block mask samplers.
-- `src/datasets/` and `src/transforms.py` provide data loading and augmentation.
-- `configs/ringmoworld_*.yaml` contains the RingMoWorld training configurations.
-- `launch.py` and `pretrain*.sh` provide distributed launch templates.
-- `tests/test_wr_modules.py` self-checks the decoupled attention and hypergraph modules.
-- `tests/test_multimodal_masking.py` self-checks the progressive multi-modal masking.
-- `tests/test_data_and_checkpoint.py` self-checks the clip data path and checkpoint compatibility.
+### 环境准备
 
-## WR-Model encoder options
-
-The encoder is selected through the `meta` section of a config:
-
-| key | meaning |
-|---|---|
-| `decoupled` | use the spatiotemporally decoupled blocks (spatial MHA, temporal MHA, MLP) |
-| `num_frames` | number of frames folded into the batch axis of a clip |
-| `hypergraph` | append the hypergraph correlation module on top of the encoder output |
-| `hypergraph_k` | nodes per hyperedge, i.e. `K` of the KNN search |
-| `hypergraph_chunk_size` | query nodes handled at once when building the hyperedges |
-| `stage` | `1` bypasses the temporal attention, `2` freezes the spatial attention and the MLP |
-
-A clip is passed to the encoder as `[B, C, T, H, W]`; the frames are folded into the
-batch axis so every frame is embedded identically, and the blocks reshape internally
-for the temporal stage. With `num_frames: 1` the encoder is a plain ViT over single
-images, which keeps the existing configurations unchanged.
-
-## Progressive multi-modal masking
-
-The `mask` section selects the masking strategy:
-
-| key | meaning |
-|---|---|
-| `progressive` | enable the progressive multi-modal collator |
-| `m_min`, `m_max` | bounds of the masking ratio `m(t)` |
-| `p` | progression rate exponent of `m(t) = m_min + (m_max - m_min)·(t/T_max)^p` |
-| `modes` | masking modes sampled uniformly at each step |
-
-Three modes are available: `tube` masks a spatially contiguous region across all
-frames, `causal` masks the future frames while keeping the past visible, and
-`intermediate` masks interior frames so the content is interpolated from the
-surrounding ones. Stage 1 uses `tube` alone; stage 2 uses all three. The collator
-returns the context and target frame subsets, so frame-level modes fit the encoder,
-which folds the frames of a clip into its batch axis.
-
-`configs/ringmoworld_stage1_decoupled_8gpu.yaml` and
-`configs/ringmoworld_stage2_decoupled_8gpu.yaml` are the two-stage pair: stage 1
-learns spatial structure from static imagery with the temporal attention bypassed,
-stage 2 freezes the spatial attention and the MLP and updates only the temporal
-attention, the hypergraph correlation module and the predictor.
-
-### Stage-2 clip data
-
-`imagefolder` yields single images and therefore cannot serve the frame-level
-modes (`causal`, `intermediate`). Stage 2 uses `image_folder: videofolder`, which
-expects `root_path` to contain either unpacked frame directories or video files:
-
-```
-root_path/seq_0001/frame_0000.jpg ...   # frame directories
-root_path/seq_0002.mp4 ...              # video files
-```
-
-`num_frames` must match `meta.num_frames`; the collator rejects a clip with a
-different length instead of silently indexing beyond the time dimension. All
-frames of a clip receive the same crop/flip parameters, so temporal attention
-sees motion rather than augmentation. `data.sample_stride` controls the gap
-between sampled frames.
-
-### Checkpoint compatibility
-
-`load_checkpoint` reports missing and ill-shaped tensors instead of silently
-restarting from epoch 0. Plain I-JEPA block keys (`norm1`, `attn`, `norm2`) are
-remapped onto the decoupled blocks (`norm_s`, `attn_s`, `norm_m`); the temporal
-and hypergraph parameters remain newly initialised when absent from the warm
-start. `tools/extract_ijepa.py` detects the architecture of a checkpoint and
-refuses to extract features with a mismatched plain/decoupled encoder.
-
-## Running
-
-Edit `root_path`, `logging.folder`, GPU count, node count, and rendezvous settings in the selected YAML and shell script. The copied templates use placeholders for machine-specific paths.
-
-Training is launched with the provided distributed scripts after setting the dataset and output paths.
-
-The full 6M or 8-GPU configurations require the original training dataset and a multi-GPU environment. Checkpoints and datasets are not included in this repository.
-
-Run the module self-check with:
+在训练环境中安装 Python 3.9 或以上版本，以及与 CUDA 环境匹配的 PyTorch 2 和 torchvision。进入项目根目录，安装依赖：
 
 ```bash
-python tests/test_wr_modules.py
-python tests/test_multimodal_masking.py
-python tests/test_data_and_checkpoint.py
+python -m pip install -r requirements.txt
 ```
 
+训练启动脚本默认使用当前环境的 `python`。需要指定解释器时使用 `PYTHON=/path/to/python bash pretrain.sh`。
+
+### 数据与输出路径
+
+编辑 `configs/pretrain/vitb16_st_hypergraph.yaml`：
+
+```yaml
+data:
+  datasets:
+    - /data/videos_list.csv
+logging:
+  folder: exp/vitb16-st-hypergraph-progressive
+```
+
+以上字段应在原配置中修改，保留其余配置项。示例中的数据路径需要替换为训练机器上的实际路径。
+
+CSV 文件不带表头，每行使用空格分隔视频绝对路径和整数标签：
+
+```text
+/data/videos/video_001.mp4 0
+/data/videos/video_002.mp4 0
+```
+
+预训练不使用标签；也支持保存视频路径的一维 `.npy` 数组。视频由 Decord 读取。
+
+### 启动训练
+
+在项目根目录执行：
+
+```bash
+# 单卡
+bash pretrain.sh --devices cuda:0
+
+# 多卡
+bash pretrain.sh --devices cuda:0 cuda:1
+
+# 指定配置文件
+bash pretrain.sh --fname configs/pretrain/vitb16_st_hypergraph.yaml --devices cuda:0
+```
+
+也可以使用模块入口：
+
+```bash
+python -m app.main --fname configs/pretrain/vitb16_st_hypergraph.yaml --devices cuda:0
+```
+
+`--devices` 使用当前环境中可见 GPU 的编号。同一机器同时运行多个任务时，通过 `--port` 指定不同端口，例如 `--port 37124`。
+
+日志和检查点保存到 `logging.folder`。默认最新检查点为 `jepa-latest.pth.tar`，各进程训练日志为 `jepa_r0.csv`、`jepa_r1.csv` 等。
+
+### 断点恢复
+
+使用原训练配置，修改 `meta` 中的以下字段后，重新执行启动命令：
+
+```yaml
+meta:
+  load_checkpoint: true
+  read_checkpoint: null
+```
+
+`read_checkpoint: null` 从当前输出目录读取最新检查点；也可以填写检查点的绝对路径。新训练使用 `load_checkpoint: false`，并指定独立的输出目录。
+
+### 两阶段 WR-Model 训练
+
+stage 1 在 `configs/pretrain/vitb16_st_hypergraph.yaml` 中启用，训练空间注意力和 MLP，并旁路 temporal attention。stage 2 使用 `configs/pretrain/vitb16_st_hypergraph_stage2.yaml`，将 `meta.init_checkpoint` 改为 stage-1 的 `jepa-latest.pth.tar`，冻结空间注意力和 MLP，训练 temporal attention 与超图模块。stage 2 的 `init_checkpoint` 只加载模型权重，不恢复优化器和 epoch。首次启动 stage 2 后，若要从 stage-2 检查点断点恢复，将 `init_checkpoint` 设为 `null`，并设置 `load_checkpoint: true`。
+
+完整数据集训练和论文指标尚未在本发布版本中复现。发布结果时请同时提供数据清单、训练配置、硬件和评估日志。
+
+## License
+See the [LICENSE](./LICENSE) file for details about the license under which this code is made available.
 

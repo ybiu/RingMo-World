@@ -14,61 +14,30 @@ from logging import getLogger
 
 logger = getLogger()
 
-def init_distributed():
-    # if dist.is_available() and dist.is_initialized():
-    #     return dist.get_world_size(), dist.get_rank()
 
-    rank = int(os.environ['LOCAL_RANK'])
-    world_size = int(os.environ['WORLD_SIZE'])
-    # dist.init_process_group(backend='nccl', rank=rank, world_size=world_size)
+def init_distributed(port=37123, rank_and_world_size=(None, None)):
+    if dist.is_available() and dist.is_initialized():
+        return dist.get_world_size(), dist.get_rank()
 
+    rank, world_size = rank_and_world_size
+    if rank is None or world_size is None:
+        rank = int(os.environ.get('RANK', os.environ.get('SLURM_PROCID', 0)))
+        world_size = int(os.environ.get('WORLD_SIZE', os.environ.get('SLURM_NTASKS', 1)))
+    if world_size <= 1:
+        return 1, 0
+    if 'MASTER_ADDR' not in os.environ:
+        if int(os.environ.get('SLURM_NNODES', 1)) > 1:
+            raise RuntimeError('Set MASTER_ADDR to the first node hostname for multi-node training')
+        os.environ['MASTER_ADDR'] = '127.0.0.1'
+    os.environ.setdefault('MASTER_PORT', str(port))
+    if torch.cuda.is_available():
+        local_rank = int(os.environ.get('LOCAL_RANK', os.environ.get('SLURM_LOCALID', 0)))
+        torch.cuda.set_device(local_rank if torch.cuda.device_count() > 1 else 0)
+    dist.init_process_group(
+        backend='nccl' if torch.cuda.is_available() else 'gloo',
+        world_size=world_size,
+        rank=rank)
     return world_size, rank
-
-# def init_distributed(port=40112, rank_and_world_size=(None, None)):
-#     rank, world_size = rank_and_world_size
-#
-#     # Set the master address and port for distributed training
-#     os.environ['MASTER_ADDR'] = 'localhost'  # 主节点的地址，单机训练时设置为localhost
-#     os.environ['MASTER_PORT'] = str(port)
-#
-#     # Initialize the process group for distributed training
-#     torch.distributed.init_process_group(
-#         backend='nccl',
-#         world_size=world_size,
-#         rank=rank
-#     )
-#
-#     return world_size, rank
-
-# def init_distributed(port=40112, rank_and_world_size=(None, None)):
-#
-#     if dist.is_available() and dist.is_initialized():
-#         return dist.get_world_size(), dist.get_rank()
-#
-#     rank, world_size = rank_and_world_size
-#     os.environ['MASTER_ADDR'] = 'localhost'
-#
-#     if (rank is None) or (world_size is None):
-#         try:
-#             world_size = int(os.environ['SLURM_NTASKS'])
-#             rank = int(os.environ['SLURM_PROCID'])
-#             os.environ['MASTER_ADDR'] = os.environ['HOSTNAME']
-#         except Exception:
-#             logger.info('SLURM vars not set (distributed training not available)')
-#             world_size, rank = 1, 0
-#             return world_size, rank
-#
-#     try:
-#         os.environ['MASTER_PORT'] = str(port)
-#         torch.distributed.init_process_group(
-#             backend='nccl',
-#             world_size=world_size,
-#             rank=rank)
-#     except Exception as e:
-#         world_size, rank = 1, 0
-#         logger.info(f'distributed training not available {e}')
-#
-#     return world_size, rank
 
 
 class AllGather(torch.autograd.Function):
@@ -135,4 +104,3 @@ class AllReduce(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grads):
         return grads
-

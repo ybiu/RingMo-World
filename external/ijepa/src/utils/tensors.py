@@ -53,7 +53,7 @@ def trunc_normal_(tensor, mean=0., std=1., a=-2., b=2.):
 def apply_masks(x, masks):
     """
     :param x: tensor of shape [B (batch-size), N (num-patches), D (feature-dim)]
-    :param masks: list of tensors containing indices of patches in [N] to keep
+    :param masks: list of tensors containing indices of patches [0,N) to keep
     """
     all_x = []
     for m in masks:
@@ -69,4 +69,3 @@ def repeat_interleave_batch(x, B, repeat):
         for i in range(N)
     ], dim=0)
     return x
-

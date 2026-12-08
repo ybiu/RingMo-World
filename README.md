@@ -284,6 +284,8 @@ scripts/postprocess/select_frames.py --verify-step4` checks that they match what
 ### WR-Model pretraining
 
 See [external/ijepa/README.md](external/ijepa/README.md).
+The current code-level validation scope and remaining release checks are listed in
+[docs/release-readiness.md](docs/release-readiness.md).
 
 ### LoRA training
 

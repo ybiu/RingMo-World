@@ -5,6 +5,9 @@
 # LICENSE file in the root directory of this source tree.
 #
 
+import logging
+import sys
+
 import torch
 
 
@@ -26,6 +29,16 @@ def gpu_timer(closure, log_timings=True):
         elapsed_time = start.elapsed_time(end)
 
     return result, elapsed_time
+
+
+LOG_FORMAT = "[%(levelname)-8s][%(asctime)s][%(funcName)-25s] %(message)s"
+DATE_FORMAT = "%Y-%m-%d %H:%M:%S"
+
+
+def get_logger(name=None, force=False):
+    logging.basicConfig(stream=sys.stdout, level=logging.INFO,
+                        format=LOG_FORMAT, datefmt=DATE_FORMAT, force=force)
+    return logging.getLogger(name=name)
 
 
 class CSVLogger(object):
@@ -91,3 +104,15 @@ def grad_logger(named_params):
         stats.first_layer = stats.last_layer = 0.
     return stats
 
+
+def adamw_logger(optimizer):
+    """ logging magnitude of first and second momentum buffers in adamw """
+    # TODO: assert that optimizer is instance of torch.optim.AdamW
+    state = optimizer.state_dict().get('state')
+    exp_avg_stats = AverageMeter()
+    exp_avg_sq_stats = AverageMeter()
+    for key in state:
+        s = state.get(key)
+        exp_avg_stats.update(float(s.get('exp_avg').abs().mean()))
+        exp_avg_sq_stats.update(float(s.get('exp_avg_sq').abs().mean()))
+    return {'exp_avg': exp_avg_stats, 'exp_avg_sq': exp_avg_sq_stats}
